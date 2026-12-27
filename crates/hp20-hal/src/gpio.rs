@@ -31,6 +31,10 @@ pub const PCR_OUT_ENABLE: u16 = 0x0002;
 pub const PCR_HIGH_DRIVE: u16 = 0x0020;
 /// Internal pull-up enabled (`PIN_PU_ON`).
 pub const PCR_PULL_UP: u16 = 0x0040;
+/// Open-drain output driver (`PIN_OUT_TYPE_NMOS`).
+pub const PCR_OPEN_DRAIN: u16 = 0x0004;
+/// Analog input mode (`PIN_ATTR_ANALOG`, disconnects digital input buffer).
+pub const PCR_ANALOG: u16 = 0x8000;
 
 const PCR_WRITABLE_MASK: u16 = 0xD277;
 

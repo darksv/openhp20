@@ -388,8 +388,13 @@ def cmd_flash(args: argparse.Namespace) -> int:
         res = bl.transact(CMD_SEND_DATA_END, 0, b"", timeout_ms=5000)
         if args.verbose:
             print("SendDataEnd ->", res)
-        check_ok("SendDataEnd", res)
-        print("Bootloader verified firmware successfully!")
+        if not res or not res[2] or res[2][0] != 0:
+            if args.force_start:
+                print(f"Warning: SendDataEnd returned {res}, continuing due to --force-start")
+            else:
+                check_ok("SendDataEnd", res)
+        else:
+            print("Bootloader verified firmware successfully!")
 
         # 5. StartApp
         if not args.no_reboot:
@@ -430,6 +435,7 @@ def main() -> int:
     p_flash.add_argument("file")
     p_flash.add_argument("-d", "--device", help="Explicit /dev/bus/usb/BBB/DDD path")
     p_flash.add_argument("--no-reboot", action="store_true", help="Do not send StartApp after flashing")
+    p_flash.add_argument("--force-start", action="store_true", help="Send StartApp even if SendDataEnd reports non-zero")
     p_flash.add_argument("-v", "--verbose", action="store_true")
     p_flash.set_defaults(func=cmd_flash)
 

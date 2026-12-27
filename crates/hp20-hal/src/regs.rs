@@ -39,6 +39,8 @@ pub mod fcg {
 
 /// Clock management & power control (`CM_CMU` / `CM_PWC`) registers.
 pub mod cmu {
+    /// Peripheral ADC/TRNG clock source select (`PERICKSEL`, u16): `0` = PCLK2/PCLK4.
+    pub const PERICKSEL: usize = 0x4005_4010;
     /// System clock divider register (`SCFGR`).
     pub const SCFGR: usize = 0x4005_4020;
     /// System clock source register (`CKSWR`, u8): `5` = MPLL.
@@ -93,6 +95,38 @@ pub mod spi1 {
     pub const SR: usize = BASE + 0x14;
     /// Config register 2 (`CFG2`, u32).
     pub const CFG2: usize = BASE + 0x18;
+}
+
+/// `TMRA_2` (`0x4001_5800`) register addresses (fan PWM on `PA5`, ch index 5).
+pub mod tmra2 {
+    /// Base address of `CM_TMRA_2`.
+    pub const BASE: usize = 0x4001_5800;
+    /// Period register (`PERAR`, u16).
+    pub const PERAR: usize = BASE + 0x04;
+    /// Channel 6 (index 5) compare register (`CMPAR6`, u16).
+    pub const CMPAR6: usize = BASE + 0x40 + 5 * 4;
+    /// Base control register (`BCSTR`, u8): bit 0 = START, bit 1 = DIR (count up).
+    pub const BCSTR: usize = BASE + 0x80;
+    /// Channel 6 (index 5) PWM control register (`PCONR6`, u16): bit 12 = `OUTEN`.
+    pub const PCONR6: usize = BASE + 0x140 + 5 * 4;
+}
+
+/// `ADC1` (`0x4004_0000`) register addresses (`PA0..PA4` -> CH0..CH4).
+pub mod adc1 {
+    /// Base address of `CM_ADC1`.
+    pub const BASE: usize = 0x4004_0000;
+    /// Conversion start register (`STR`, u8): write `1` to start Sequence A.
+    pub const STR: usize = BASE;
+    /// Control register 0 (`CR0`, u16): `0` = 12-bit, right-aligned, single-shot.
+    pub const CR0: usize = BASE + 0x02;
+    /// Sequence A channel select register (`CHSELRA0`, u32): bit `n` enables CH`n`.
+    pub const CHSELRA0: usize = BASE + 0x0C;
+    /// Sampling time registers (`SSTR0..15`, u8 per channel).
+    pub const SSTR_BASE: usize = BASE + 0x20;
+    /// Interrupt/EOC status register (`ISR`, u8): bit 0 = EOCA (write `0x02` to clear).
+    pub const ISR: usize = BASE + 0x46;
+    /// Data registers (`DR0..15`, u16 per channel at `BASE + 0x50 + ch * 2`).
+    pub const DR_BASE: usize = BASE + 0x50;
 }
 
 /// `TMRA_5` (`0x4001_6400`) register addresses (LCD backlight PWM on `PB3`, ch index 4).
