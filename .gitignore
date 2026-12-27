@@ -1,0 +1,22 @@
+# Proprietary vendor files (do not commit)
+Bluetooth APP*/
+firmware upgrade/
+HP20 Heating Plate User*.pdf
+*.apk
+*.exe
+*.atk
+*.rar
+*.zip
+
+# Build & tooling artifacts
+build/
+target/
+dist/
+__pycache__/
+*.pyc
+*.o
+*.elf
+*.bin
+*.hex
+*.map
+.DS_Store
