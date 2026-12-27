@@ -79,3 +79,27 @@ Example observed from stock HP20:
 | `5` | 1 | `run_area` | `0xB0` | `0xB0` = Bootloader active |
 | `6` | 12 | `dev_sn` | 12 × `0x00` | Serial number |
 | `18` | 3 | `build_date` (`YY MM DD`) | `25 11 20` | `2025-11-20` |
+
+## 5. Bootloader Internals (Verified from 40 KB Factory Bootloader Dump)
+
+### Reserved 8-byte Metadata Slot at `0x0000_C800` (`offset 0x2800`)
+
+On `SendDataEnd` (`0x14`, `FUN_00003AC4`), the factory bootloader writes an **8-byte metadata record** (`app_ver`, `boot_meta`, `crc16_hi`, `crc16_lo`, `flags`, `0xFF`, `0xFF`, `0xFF`) directly into internal flash at **`0x0000_A000 + 0x2800 = 0x0000_C800`** and verifies readback (`FUN_00003D20`).
+
+- **Requirement:** Any custom application binary flashed through the factory bootloader **must leave `0x0000_C800..0x0000_C807` erased (`0xFF` × 8)**, matching stock `V1.6`–`V1.8`.
+- If non-`0xFF` bytes exist at `0x0000_C800`, flash programming bitwise-ANDs the metadata over application code/data and `SendDataEnd` returns error `0x04` (readback mismatch).
+- OpenHP20 sets `_stext = 0x0000C810` in `memory.x` and uses `llvm-objcopy --gap-fill 0xFF`, and `tools/hp20_tool.py` enforces `0xFF` × 8 at offset `0x2800`.
+
+### 3-Stage Flash Erase
+
+The bootloader erases the entire 448 KB application flash (`0x0000_A000..0x0007_8000`, 8 KB sectors) once per bootloader session split across the first three commands:
+- `0x10` (`GetDevInfo`): erases `0x0000_A000..0x0002_8000`
+- `0x11` (`SetFwInfo`): erases `0x0002_A000..0x0005_0000`
+- `0x12` (`StartSendFW`): erases `0x0005_2000..0x0007_8000`
+
+### Zero-Touch Software Bootloader Entry (`0x2002_6FFC`)
+
+The last 32-bit word of SRAM3 (`0x2002_6FFC`) acts as the bootloader reset-mode mailbox (`FUN_0000330C` and `FUN_000064D8`):
+- `0xB5B5_B5B5`: `SystemInit` jumps immediately to the application at `0x0000_A000` without polling `PH2` (written by `StartApp` `0x15`).
+- `0xA5A5_A5A5`: Bootloader enters `"USB Connection"` WinUSB mode immediately on reset with zero button presses and zero cable replugging, then clears the mailbox to `0xFFFF_FFFF`.
+- Any other value: Bootloader polls `PH2` (Right button, active-LOW) and enters `"USB Connection"` if held, otherwise sets `0xB5B5_B5B5` and resets into the application.

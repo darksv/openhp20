@@ -103,10 +103,14 @@ pub fn delay_us(us: u32) {
     cortex_m::asm::delay(us.saturating_mul(SYSCLK_HZ / 1_000_000));
 }
 
+/// Factory bootloader shared SRAM3 mailbox (`0x2002_6FFC`, last word of SRAM3).
+/// Verified in bootloader `FUN_0000330C` and `FUN_000064D8`:
+/// - `0xA5A5_A5A5`: enter `"USB Connection"` `WinUSB` bootloader immediately on reset.
+/// - `0xB5B5_B5B5`: jump directly to `0x0000_A000` app without checking `PH2`.
+const BOOT_MAILBOX_ADDR: usize = 0x2002_6FFC;
+const BOOT_MAGIC_ENTER_USB: u32 = 0xA5A5_A5A5;
+
 /// Triggers an ARM Cortex-M system reset (`SCB->AIRCR` `SYSRESETREQ`).
-///
-/// If the user holds the `R` (`PH2`) button across the reset, the factory
-/// bootloader enters `"USB Connection"` mode immediately without replugging USB-C.
 pub fn system_reset() -> ! {
     crate::gpio::force_heater_safe_off();
     // SAFETY: Standard Cortex-M4 SCB->AIRCR SYSRESETREQ sequence.
@@ -118,6 +122,19 @@ pub fn system_reset() -> ! {
     loop {
         cortex_m::asm::nop();
     }
+}
+
+/// Reboots directly into the factory `"USB Connection"` `WinUSB` bootloader.
+///
+/// Writes the verified `0xA5A5_A5A5` magic flag to `0x2002_6FFC` before
+/// triggering `SYSRESETREQ`, requiring no button press or USB-C cable replug.
+pub fn enter_usb_bootloader() -> ! {
+    crate::gpio::force_heater_safe_off();
+    // SAFETY: `0x2002_6FFC` is the factory bootloader's SRAM3 mode-select mailbox.
+    unsafe {
+        regs::write_u32(BOOT_MAILBOX_ADDR, BOOT_MAGIC_ENTER_USB);
+    }
+    system_reset();
 }
 
 unsafe fn set_clock_div(div: u32) {

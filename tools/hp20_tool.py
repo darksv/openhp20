@@ -32,6 +32,9 @@ HP20_APP_AREA = 0xA0
 HP20_BOOT_AREA = 0xB0
 DEFAULT_CHUNK_SIZE = 56
 FOOTER_MAGIC = b"\xD4\xC3\xB2\xA1"
+# Factory bootloader SendDataEnd (0x14) writes 8 metadata bytes at 0x0000A000 + 0x2800 (0x0000C800).
+META_SLOT_OFFSET = 0x2800
+META_SLOT_SIZE = 8
 
 HDR_HOST = 0xAF
 HDR_DEV = 0xDF
@@ -225,6 +228,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     calc_crc = crc16_modbus(dec)
     sp, reset = struct.unpack_from("<II", dec, 0) if len(dec) >= 8 else (0, 0)
     has_footer = FOOTER_MAGIC in dec[-16:]
+    meta_ok = len(dec) <= META_SLOT_OFFSET or dec[META_SLOT_OFFSET : META_SLOT_OFFSET + META_SLOT_SIZE] == b"\xFF" * META_SLOT_SIZE
 
     print(f"File       : {args.file} ({len(raw)} B)")
     print(f"Device Type: 0x{hdr.dev_type:04X} ({'HP20' if hdr.dev_type == HP20_DEV_TYPE else 'UNKNOWN'})")
@@ -233,8 +237,9 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     print(f"Payload    : header={hdr.bin_size} B, actual={len(enc)} B ({'OK' if hdr.bin_size == len(enc) else 'MISMATCH'})")
     print(f"CRC16      : header=0x{hdr.crc16:04X}, calc=0x{calc_crc:04X} ({'OK' if hdr.crc16 == calc_crc else 'MISMATCH'})")
     print(f"Vectors    : SP=0x{sp:08X}, Reset=0x{reset:08X}")
+    print(f"Meta 0xC800: {'OK (0xFF x 8)' if meta_ok else 'WARNING: non-0xFF bytes will be clobbered by SendDataEnd!'}")
     print(f"Footer     : {'present (0xA1B2C3D4)' if has_footer else 'not found in last 16 B'}")
-    return 0 if (hdr.bin_size == len(enc) and hdr.crc16 == calc_crc) else 1
+    return 0 if (hdr.bin_size == len(enc) and hdr.crc16 == calc_crc and meta_ok) else 1
 
 
 def cmd_unpack(args: argparse.Namespace) -> int:
@@ -259,6 +264,13 @@ def cmd_pack(args: argparse.Namespace) -> int:
     plain = open(args.input, "rb").read()
     if len(plain) < 64:
         print("Error: input binary too small", file=sys.stderr)
+        return 1
+    if len(plain) > META_SLOT_OFFSET and plain[META_SLOT_OFFSET : META_SLOT_OFFSET + META_SLOT_SIZE] != b"\xFF" * META_SLOT_SIZE:
+        print(
+            "Error: bytes at offset 0x2800..0x2807 (0x0000C800) must be 0xFF "
+            "(reserved for bootloader SendDataEnd metadata).",
+            file=sys.stderr,
+        )
         return 1
     # Ensure 4-byte alignment, non-multiple of chunk_size (matching stock V1.6-V1.8),
     # and place 0xA1B2C3D4 at the very end of the payload.
@@ -326,6 +338,20 @@ def cmd_flash(args: argparse.Namespace) -> int:
         return 1
 
     chunk_size = hdr.chunk_size or DEFAULT_CHUNK_SIZE
+    if args.device is None and find_hp20_usb_path() is None and args.tty:
+        if os.path.exists(args.tty):
+            print(f"Bootloader not present; sending 'boot' over {args.tty}...")
+            try:
+                fd = os.open(args.tty, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                os.write(fd, b"boot\n")
+                os.close(fd)
+            except OSError as exc:
+                print(f"Warning: could not trigger {args.tty}: {exc}", file=sys.stderr)
+            for _ in range(50):
+                if find_hp20_usb_path() is not None:
+                    time.sleep(0.2)
+                    break
+                time.sleep(0.1)
     with Hp20UsbBootloader(args.device) as bl:
         info = bl.get_dev_info()
         print(
@@ -437,6 +463,7 @@ def main() -> int:
     p_flash = sub.add_parser("flash", help="Flash a verified .atk image to HP20 bootloader")
     p_flash.add_argument("file")
     p_flash.add_argument("-d", "--device", help="Explicit /dev/bus/usb/BBB/DDD path")
+    p_flash.add_argument("--tty", default="/dev/ttyACM0", help="OpenHP20 CDC-ACM port to send 'boot' if bootloader not active")
     p_flash.add_argument("--no-reboot", action="store_true", help="Do not send StartApp after flashing")
     p_flash.add_argument("--force-start", action="store_true", help="Send StartApp even if SendDataEnd reports non-zero")
     p_flash.add_argument("-v", "--verbose", action="store_true")

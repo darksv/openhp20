@@ -121,13 +121,13 @@ fn main() -> ! {
             let btn_l = read_button(Port::C, 13);
             let btn_r = read_button(Port::H, 2);
 
-            // Hold L + R for ~1.5s to reset cleanly into the factory USB bootloader
-            // (keep R held during reset so the bootloader enters "USB Connection").
+            // Hold L + R for ~1.5s to reboot directly into the factory USB bootloader
+            // via the 0x2002_6FFC mailbox (no cable replug needed).
             if btn_l == ButtonState::Pressed && btn_r == ButtonState::Pressed {
                 both_hold_ticks = both_hold_ticks.saturating_add(1);
                 if both_hold_ticks >= 15 {
                     fan::set_percent(0);
-                    clock::system_reset();
+                    clock::enter_usb_bootloader();
                 }
             } else {
                 both_hold_ticks = 0;
@@ -255,6 +255,7 @@ fn handle_command(
               \x20 status       - print live sensors & USBFS CID\r\n\
               \x20 fan <0-100>  - set fan PWM percent\r\n\
               \x20 dumpboot     - dump 40 KB bootloader (0x00000000..0x00009FFF) as hex + CRC32\r\n\
+              \x20 boot         - reboot directly into factory WinUSB bootloader\r\n\
               \x20 reboot       - trigger system reset\r\n",
         );
     } else if cmd == "status" {
@@ -290,11 +291,21 @@ fn handle_command(
         }
     } else if cmd == "dumpboot" {
         dump_bootloader(usb_dev, serial);
+    } else if cmd == "boot" || cmd == "bootloader" {
+        usb_write_all(usb_dev, serial, b"Entering USB bootloader...\r\n");
+        for _ in 0..40 {
+            let _ = usb_dev.poll(&mut [serial]);
+            usb::ensure_out_endpoints_armed();
+            clock::delay_ms(2);
+        }
+        fan::set_percent(0);
+        clock::enter_usb_bootloader();
     } else if cmd == "reboot" {
         usb_write_all(usb_dev, serial, b"Rebooting...\r\n");
         // Let host finish reading the final packet before resetting.
         for _ in 0..40 {
             let _ = usb_dev.poll(&mut [serial]);
+            usb::ensure_out_endpoints_armed();
             clock::delay_ms(2);
         }
         fan::set_percent(0);
@@ -356,7 +367,8 @@ fn usb_write_all(
     while !data.is_empty() {
         let _ = usb_dev.poll(&mut [serial]);
         usb::ensure_out_endpoints_armed();
-        match serial.write(data) {
+        let chunk = &data[..data.len().min(60)];
+        match serial.write(chunk) {
             Ok(0) | Err(UsbError::WouldBlock) => {
                 retries += 1;
                 if retries > 4_000 {

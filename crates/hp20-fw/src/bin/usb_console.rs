@@ -145,6 +145,7 @@ fn handle_command(
               \x20 status    - print USBFS CID & flash info\r\n\
               \x20 dumpboot  - dump 40 KB bootloader (0x00000000..0x00009FFF) + CRC32\r\n\
               \x20 peek <8h> - read 32-bit word at hex address\r\n\
+              \x20 boot      - reboot directly into factory WinUSB bootloader\r\n\
               \x20 reboot    - trigger system reset\r\n",
         );
     } else if cmd == b"status" {
@@ -174,6 +175,14 @@ fn handle_command(
         } else {
             usb_write_all(usb_dev, serial, b"ERR peek <8-hex-digits>\r\n");
         }
+    } else if cmd == b"boot" || cmd == b"bootloader" {
+        usb_write_all(usb_dev, serial, b"Entering USB bootloader...\r\n");
+        for _ in 0..40 {
+            let _ = usb_dev.poll(&mut [serial]);
+            usb::ensure_out_endpoints_armed();
+            clock::delay_ms(2);
+        }
+        clock::enter_usb_bootloader();
     } else if cmd == b"reboot" {
         usb_write_all(usb_dev, serial, b"Rebooting...\r\n");
         for _ in 0..40 {
@@ -240,7 +249,8 @@ fn usb_write_all(
     while !data.is_empty() {
         let _ = usb_dev.poll(&mut [serial]);
         usb::ensure_out_endpoints_armed();
-        match serial.write(data) {
+        let chunk = &data[..data.len().min(60)];
+        match serial.write(chunk) {
             Ok(0) | Err(UsbError::WouldBlock) => {
                 retries += 1;
                 if retries > 4_000 {
