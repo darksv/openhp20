@@ -98,8 +98,11 @@ pub fn thermocouple_mv_to_deci_c(mv: u16) -> i16 {
         let (mv0, t0) = pair[0];
         let (mv1, t1) = pair[1];
         if mv <= mv1 {
-            let num = i32::from(mv - mv0) * i32::from(t1 - t0) * 10;
-            let den = i32::from(mv1 - mv0);
+            let den = i32::from(mv1).saturating_sub(i32::from(mv0));
+            if den <= 0 {
+                return (t0 * 10).cast_signed();
+            }
+            let num = i32::from(mv.saturating_sub(mv0)) * i32::from(t1.saturating_sub(t0)) * 10;
             return (i32::from(t0) * 10 + num / den) as i16;
         }
     }

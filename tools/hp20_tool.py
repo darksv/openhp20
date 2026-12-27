@@ -265,6 +265,8 @@ def cmd_pack(args: argparse.Namespace) -> int:
     pad = (-len(plain)) & 3
     if pad:
         plain = plain + (b"\x00" * pad)
+    if args.tail_pad > 0:
+        plain = plain + (b"\xAA" * args.tail_pad)
     if not args.no_footer and FOOTER_MAGIC not in plain[-16:]:
         if (len(plain) + len(FOOTER_MAGIC)) % DEFAULT_CHUNK_SIZE == 0:
             plain = plain + b"\x00\x00\x00\x00"
@@ -425,6 +427,7 @@ def main() -> int:
     p_pack.add_argument("--hw-ver", type=int, default=10, help="Hardware version * 10 (default: 10 = V1.0)")
     p_pack.add_argument("--app-ver", type=int, default=18, help="App version * 10 (default: 18 = V1.8)")
     p_pack.add_argument("--no-footer", action="store_true", help="Do not append 0xA1B2C3D4 footer magic")
+    p_pack.add_argument("--tail-pad", type=int, default=0, help="Extra 0xAA tail padding bytes before footer")
     p_pack.set_defaults(func=cmd_pack)
 
     p_info = sub.add_parser("info", help="Query connected HP20 bootloader via WinUSB")

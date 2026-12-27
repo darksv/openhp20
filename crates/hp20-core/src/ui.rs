@@ -65,6 +65,8 @@ pub struct DiagState {
     pub btn_l: ButtonState,
     /// Physical Right button (`PH2`) state.
     pub btn_r: ButtonState,
+    /// Offset of the last non-`0xFF` byte found in app flash (diagnostic).
+    pub flash_last_written: u32,
 }
 
 const BG: Rgb565 = Rgb565::BLACK;
@@ -242,7 +244,7 @@ where
     let _ = write!(sub_buf, "CH4: {} mV", s.fan_sense_mv);
     draw_card_values(display, 164, 92, &main_buf, SAFE_GREEN, &sub_buf)?;
 
-    draw_diag_footer(display, s.btn_l, s.btn_r)
+    draw_diag_footer(display, s.btn_l, s.btn_r, s.flash_last_written)
 }
 
 fn draw_card_values<D>(
@@ -278,6 +280,7 @@ fn draw_diag_footer<D>(
     display: &mut D,
     btn_l: ButtonState,
     btn_r: ButtonState,
+    flash_last_written: u32,
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
@@ -296,14 +299,23 @@ where
         TEXT_DIM
     };
     Text::new(
-        "[L] Fan -25%",
-        Point::new(12, 164),
+        "[L] Fan-",
+        Point::new(10, 164),
         MonoTextStyle::new(&FONT_6X10, l_color),
     )
     .draw(display)?;
+    let mut mid: String<20> = String::new();
+    let _ = write!(mid, "FL:0x{flash_last_written:04X}");
     Text::with_alignment(
-        "[R] Fan +25%",
-        Point::new(308, 164),
+        &mid,
+        Point::new(160, 164),
+        MonoTextStyle::new(&FONT_6X10, TEXT_DIM),
+        Alignment::Center,
+    )
+    .draw(display)?;
+    Text::with_alignment(
+        "[R] Fan+",
+        Point::new(310, 164),
         MonoTextStyle::new(&FONT_6X10, r_color),
         Alignment::Right,
     )
@@ -451,6 +463,7 @@ mod tests {
                 fan_pct: 50,
                 btn_l: ButtonState::Released,
                 btn_r: ButtonState::Pressed,
+                flash_last_written: 0x4C00,
             },
         )
         .expect("diag dynamic");

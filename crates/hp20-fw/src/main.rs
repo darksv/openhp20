@@ -56,6 +56,7 @@ fn main() -> ! {
     let mut prev_r = ButtonState::Released;
     let mut pd_poll_div: u8 = 0;
     let mut pd_info = ch224q::read_pd_info();
+    let flash_last_written = find_last_written_flash_offset();
 
     loop {
         let btn_l = read_button(Port::C, 13);
@@ -103,6 +104,7 @@ fn main() -> ! {
                 fan_pct,
                 btn_l,
                 btn_r,
+                flash_last_written,
             },
         );
 
@@ -115,6 +117,18 @@ fn read_button(port: Port, pin: u8) -> ButtonState {
         Level::Low => ButtonState::Pressed,
         Level::High => ButtonState::Released,
     }
+}
+
+/// Scans `0x0000A000..0x00012000` backwards to locate the last non-erased (`!= 0xFF`) byte.
+fn find_last_written_flash_offset() -> u32 {
+    for off in (0..0x8000usize).rev() {
+        // SAFETY: `0x0000A000..0x00012000` is valid readable internal flash on HC32F460.
+        let b = unsafe { regs::read_u8((APP_BASE_ADDR as usize) + off) };
+        if b != 0xFF {
+            return (off + 1) as u32;
+        }
+    }
+    0
 }
 
 #[panic_handler]
