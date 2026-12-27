@@ -183,24 +183,29 @@ fn poll_usb_console(
     fan_pct: &mut u8,
 ) {
     let mut rx_buf = [0u8; 64];
-    if usb_dev.poll(&mut [serial])
-        && let Ok(count) = serial.read(&mut rx_buf)
-    {
-        for &b in &rx_buf[..count] {
-            match b {
-                b'\r' | b'\n' => {
-                    if !cmd_buf.is_empty() {
-                        handle_command(cmd_buf.as_str(), usb_dev, serial, last_tel, fan_pct);
-                        cmd_buf.clear();
+    for _ in 0..8 {
+        let polled = usb_dev.poll(&mut [serial]);
+        usb::ensure_out_endpoints_armed();
+        if !polled {
+            break;
+        }
+        if let Ok(count) = serial.read(&mut rx_buf) {
+            for &b in &rx_buf[..count] {
+                match b {
+                    b'\r' | b'\n' => {
+                        if !cmd_buf.is_empty() {
+                            handle_command(cmd_buf.as_str(), usb_dev, serial, last_tel, fan_pct);
+                            cmd_buf.clear();
+                        }
                     }
+                    0x08 | 0x7F => {
+                        let _ = cmd_buf.pop();
+                    }
+                    0x20..=0x7E => {
+                        let _ = cmd_buf.push(char::from(b));
+                    }
+                    _ => {}
                 }
-                0x08 | 0x7F => {
-                    let _ = cmd_buf.pop();
-                }
-                0x20..=0x7E => {
-                    let _ = cmd_buf.push(char::from(b));
-                }
-                _ => {}
             }
         }
     }
@@ -257,7 +262,7 @@ fn handle_command(
         let pd_ma = tel.pd_max_ma.unwrap_or(0);
         let _ = write!(
             out,
-            "plate_dC={} tc_mV={} ntc_dC={} ntc_raw={} vin_mV={} curr_raw={} fan_pct={} fan_mV={} pd_mA={} pd_st=0x{:02X} usb_cid=0x{:08X}\r\n",
+            "plate_dC={} tc_mV={} ntc_dC={} ntc_raw={} vin_mV={} curr_raw={} fan_pct={} fan_mV={} pd_mA={} pd_st=0x{:02X} hw_cid=0x{:08X} cid=0x{:08X}\r\n",
             tel.plate_deci_c,
             tel.tc_mv,
             ntc,
@@ -268,6 +273,7 @@ fn handle_command(
             tel.fan_sense_mv,
             pd_ma,
             tel.pd_status,
+            usb::hardware_core_id(),
             usb::core_id(),
         );
         usb_write_all(usb_dev, serial, out.as_bytes());
@@ -349,6 +355,7 @@ fn usb_write_all(
     let mut retries: u32 = 0;
     while !data.is_empty() {
         let _ = usb_dev.poll(&mut [serial]);
+        usb::ensure_out_endpoints_armed();
         match serial.write(data) {
             Ok(0) | Err(UsbError::WouldBlock) => {
                 retries += 1;

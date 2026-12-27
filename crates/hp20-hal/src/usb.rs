@@ -2,9 +2,10 @@
 //!
 //! Configures the dedicated 48 MHz `UPLL` clock (`8 MHz XTAL * 48 / 8`),
 //! enables the `FCG1.USBFS` clock gate, puts `PA11`/`PA12` (`DM`/`DP`) in
-//! analog USBFS mode, and overrides VBUS sensing via `GVBUSCFG` so the device
-//! enumerates cleanly without requiring `PA9` VBUS wiring.
+//! analog USBFS mode, overrides VBUS sensing via `GVBUSCFG`, and aligns the
+//! DWC2 `CID` / `DOEPCTL` re-arming behavior with `synopsys-usb-otg`.
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use synopsys_usb_otg::{UsbBus, UsbPeripheral};
 use usb_device::class_prelude::UsbBusAllocator;
 
@@ -31,6 +32,19 @@ const GVBUSCFG_FORCE_VALID: u32 = (1 << 6) | (1 << 7);
 const GUSBCFG_FS_DEVICE: u32 = (1 << 6) | (1 << 30);
 /// `DCTL`: `SDIS` (bit 1, soft disconnect).
 const DCTL_SDIS: u32 = 1 << 1;
+
+/// DWC2 `CID` value recognized by `synopsys-usb-otg` for cores with `GOTGCTL[7:6]`
+/// VBUS override (`GVBUSCFG` on HC32F460) and OUT endpoint re-enable after RX pop.
+const DWC2_COMPAT_CID: u32 = 0x0000_2000;
+
+/// `DOEPCTL` bits: `USBAEP` (bit 15), `CNAK` (bit 26), `EPENA` (bit 31).
+const DOEPCTL_USBAEP: u32 = 1 << 15;
+const DOEPCTL_CNAK: u32 = 1 << 26;
+const DOEPCTL_EPENA: u32 = 1 << 31;
+/// `DOEPTSIZ0`: `STUPCNT = 3` (bits `[30:29]`), `PKTCNT = 1` (bit 19), `XFRSIZ = 64`.
+const DOEPTSIZ0_REARM: u32 = (3 << 29) | (1 << 19) | 64;
+
+static HARDWARE_CID: AtomicU32 = AtomicU32::new(0);
 
 /// Type alias for the HP20 `synopsys-usb-otg` bus implementation.
 pub type Hp20UsbBus = UsbBus<Hp20Usb>;
@@ -72,6 +86,11 @@ unsafe impl UsbPeripheral for Hp20Usb {
             regs::write_u8(cmu::UFSCKCFGR, UFSCKCFGR_UPLLP);
             let fcg1 = regs::read_u32(fcg::FCG1);
             regs::write_u32(fcg::FCG1, fcg1 & !FCG1_USBFS_BIT);
+
+            // Snapshot silicon CID and program `0x0000_2000` so `synopsys-usb-otg`
+            // runs its VBUS override and OUT-endpoint re-enable paths natively.
+            HARDWARE_CID.store(regs::read_u32(usbfs::CID), Ordering::Relaxed);
+            regs::write_u32(usbfs::CID, DWC2_COMPAT_CID);
         }
 
         // Put PA11 (USB_DM) and PA12 (USB_DP) in analog USBFS mode so the
@@ -95,15 +114,18 @@ pub fn new_bus(ep_memory: &'static mut [u32]) -> UsbBusAllocator<Hp20UsbBus> {
 
 /// Applies HC32F460-specific DWC2 overrides after `UsbDeviceBuilder::build()`.
 ///
-/// `synopsys-usb-otg` issues a core soft reset (`CSRST`) inside `UsbBus::enable()`
-/// and only sets `GOTGCTL`/`GVBUSCFG` VBUS override bits for known STM32 core IDs.
+/// `synopsys-usb-otg` issues a core soft reset (`CSRST`) inside `UsbBus::enable()`.
 /// Calling this once immediately after building `UsbDevice` guarantees:
+/// - `CID = 0x0000_2000` (if writable) so `synopsys-usb-otg` re-enables OUT endpoints,
 /// - Internal Full-Speed PHY (`GUSBCFG.PHYSEL = 1`) and device mode (`FDMOD = 1`),
 /// - Valid VBUS session override (`GVBUSCFG.VBUSOVEN = 1`, `VBUSVAL = 1`),
 /// - A clean soft-disconnect / reconnect pulse so the host enumerates cleanly.
 pub fn post_init_hc32f460() {
     // SAFETY: `USBFS` clock is already enabled by `UsbBus::enable()`.
     unsafe {
+        // Re-apply compat CID in case `CSRST` reset it.
+        regs::write_u32(usbfs::CID, DWC2_COMPAT_CID);
+
         // Soft-disconnect while adjusting PHY / VBUS bits.
         let dctl = regs::read_u32(usbfs::DCTL);
         regs::write_u32(usbfs::DCTL, dctl | DCTL_SDIS);
@@ -124,9 +146,41 @@ pub fn post_init_hc32f460() {
     }
 }
 
-/// Returns the Synopsys DWC2 Core ID register (`USBFS.CID`, `0x400C_003C`).
+/// Fallback OUT-endpoint re-armer in case `USBFS.CID` is read-only in silicon.
+///
+/// When `USBFS.CID` holds `0x0000_2000`, `synopsys-usb-otg` re-enables `DOEPCTL`
+/// itself and this function is a fast no-op. Otherwise it ensures `DOEPCTL0` and
+/// any active `DOEPCTL1..5` stay armed (`EPENA | CNAK`) after control/bulk OUT transfers.
+pub fn ensure_out_endpoints_armed() {
+    // SAFETY: `USBFS` clock is enabled; reading `CID` and re-arming idle OUT EPs is safe.
+    unsafe {
+        if regs::read_u32(usbfs::CID) == DWC2_COMPAT_CID {
+            return;
+        }
+        let ep0 = regs::read_u32(usbfs::DOEPCTL_BASE);
+        if (ep0 & DOEPCTL_EPENA) == 0 {
+            regs::write_u32(usbfs::DOEPTSIZ0, DOEPTSIZ0_REARM);
+            regs::write_u32(usbfs::DOEPCTL_BASE, ep0 | DOEPCTL_CNAK | DOEPCTL_EPENA);
+        }
+        for ep in 1..6usize {
+            let addr = usbfs::DOEPCTL_BASE + ep * 0x20;
+            let ctl = regs::read_u32(addr);
+            if (ctl & DOEPCTL_USBAEP) != 0 && (ctl & DOEPCTL_EPENA) == 0 {
+                regs::write_u32(addr, ctl | DOEPCTL_CNAK | DOEPCTL_EPENA);
+            }
+        }
+    }
+}
+
+/// Returns the current Synopsys DWC2 Core ID register (`USBFS.CID`, `0x400C_003C`).
 #[must_use]
 pub fn core_id() -> u32 {
     // SAFETY: Reading `USBFS.CID` has no side effects once USBFS clock is enabled.
     unsafe { regs::read_u32(usbfs::CID) }
+}
+
+/// Returns the original silicon `USBFS.CID` captured before writing the compat ID.
+#[must_use]
+pub fn hardware_core_id() -> u32 {
+    HARDWARE_CID.load(Ordering::Relaxed)
 }

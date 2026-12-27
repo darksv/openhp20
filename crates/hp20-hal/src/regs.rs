@@ -161,6 +161,10 @@ pub mod usbfs {
     pub const CID: usize = BASE + 0x03C;
     /// Device control register (`DCTL`): bit 1 = `SDIS` (soft disconnect).
     pub const DCTL: usize = BASE + 0x804;
+    /// Device OUT endpoint control registers (`DOEPCTL0..5`, stride `0x20`).
+    pub const DOEPCTL_BASE: usize = BASE + 0xB00;
+    /// Device OUT endpoint 0 transfer size register (`DOEPTSIZ0`).
+    pub const DOEPTSIZ0: usize = BASE + 0xB10;
 }
 
 /// Reads an 8-bit MMIO register.
