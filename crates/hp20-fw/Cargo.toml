@@ -1,0 +1,15 @@
+[package]
+name = "hp20-fw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cortex-m.workspace = true
+cortex-m-rt.workspace = true
+embedded-graphics.workspace = true
+hp20-core = { path = "../hp20-core" }
+hp20-hal = { path = "../hp20-hal" }

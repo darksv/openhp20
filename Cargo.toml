@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hp20-core",
+    "crates/hp20-hal",
+    "crates/hp20-fw",
+]
+default-members = [
+    "crates/hp20-core",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+
+[workspace.dependencies]
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+embedded-graphics = "0.8"
+heapless = "0.8"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_lossless = "allow"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = true

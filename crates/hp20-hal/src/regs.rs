@@ -1,0 +1,176 @@
+//! Verified HC32F460 MMIO register addresses and low-level volatile accessors.
+//!
+//! Every address and magic unlock value in this module was verified against
+//! the stock HP20 V1.8 firmware binary.
+
+use core::ptr::{read_volatile, write_volatile};
+
+/// Flash controller (`CM_EFM`) register addresses.
+pub mod efm {
+    /// Flash access protection register (`FAPRT`): write `0x0123`, then `0x3210` to unlock.
+    pub const FAPRT: usize = 0x4001_0400;
+    /// Flash read wait-cycle register (`FRMC`).
+    pub const FRMC: usize = 0x4001_0408;
+}
+
+/// SRAM controller (`CM_SRAMC`) register addresses.
+pub mod sramc {
+    /// SRAM wait-cycle register (`WTCR`).
+    pub const WTCR: usize = 0x4005_0800;
+    /// SRAM wait-cycle protection register (`WTPR`): write `0x77` to unlock.
+    pub const WTPR: usize = 0x4005_0804;
+    /// SRAM check protection register (`CKPR`): write `0x77` to unlock.
+    pub const CKPR: usize = 0x4005_080C;
+}
+
+/// Peripheral clock gating (`CM_PWC` / `FCG`) registers.
+pub mod fcg {
+    /// FCG0 clock gate register (bit `0` = enabled, `1` = gated).
+    pub const FCG0: usize = 0x4004_8000;
+    /// FCG1 clock gate register (SPI1 = bit 16, I2C3 = bit 6, USART1 = bit 24, USART4 = bit 27).
+    pub const FCG1: usize = 0x4004_8004;
+    /// FCG2 clock gate register (`TMRA_1..6` = bits 2..7).
+    pub const FCG2: usize = 0x4004_8008;
+    /// FCG3 clock gate register (ADC1 = bit 0).
+    pub const FCG3: usize = 0x4004_800C;
+    /// FCG0 protection register (`FCG0PC`): write `0xA5A5_0001` to unlock.
+    pub const FCG0PC: usize = 0x4004_8010;
+}
+
+/// Clock management & power control (`CM_CMU` / `CM_PWC`) registers.
+pub mod cmu {
+    /// System clock divider register (`SCFGR`).
+    pub const SCFGR: usize = 0x4005_4020;
+    /// System clock source register (`CKSWR`, u8): `5` = MPLL.
+    pub const CKSWR: usize = 0x4005_4026;
+    /// Main PLL control register (`PLLCR`, u8): `0` = ON, `1` = OFF.
+    pub const PLLCR: usize = 0x4005_402A;
+    /// XTAL control register (`XTALCR`, u8): `0` = ON, `1` = OFF.
+    pub const XTALCR: usize = 0x4005_4032;
+    /// Oscillator stabilization status (`OSCSTBSR`, u8): bit 3 = XTAL, bit 5 = MPLL.
+    pub const OSCSTBSR: usize = 0x4005_403C;
+    /// XTAL stabilization wait register (`XTALSTBCR`, u8).
+    pub const XTALSTBCR: usize = 0x4005_40A2;
+    /// Main PLL configuration register (`PLLCFGR`, u32).
+    pub const PLLCFGR: usize = 0x4005_4100;
+    /// Power/clock write-protection register (`FPRC`, u16): write `0xA50B` to unlock CMU/PWC.
+    pub const FPRC: usize = 0x4005_43FE;
+    /// High-speed driver register (`PWRC0`, u8).
+    pub const PWRC0: usize = 0x4005_4402;
+    /// High-speed driver mode register (`PWRC2`, u8).
+    pub const PWRC2: usize = 0x4005_440F;
+    /// XTAL mode/drive configuration (`XTALCFGR`, u8).
+    pub const XTALCFGR: usize = 0x4005_4410;
+    /// Peripheral clock unlock register (`PERICKSEL` / `PWC` aux, u16): `0x96A5`.
+    pub const PWC_UNLOCK: usize = 0x4005_008C;
+}
+
+/// GPIO (`CM_GPIO`) base and control register addresses.
+pub mod gpio {
+    /// Port data registers base (`port * 0x10`: `+0x00 PIDR`, `+0x08 POSR`, `+0x0A PORR`).
+    pub const PORT_DATA_BASE: usize = 0x4005_3800;
+    /// Debug port (JTAG/SWD) pin enable register (`PSPCR`, u16).
+    pub const PSPCR: usize = 0x4005_3BF4;
+    /// Port read wait-cycle control register (`PCCR`, u16).
+    pub const PCCR: usize = 0x4005_3BF8;
+    /// Port write-protection register (`PWPR`, u16): write `0xA501` to unlock.
+    pub const PWPR: usize = 0x4005_3BFC;
+    /// Per-pin control (`PCR`, `+0`) and alt-function (`PFSR`, `+2`) base (`port * 0x40 + pin * 4`).
+    pub const PIN_CFG_BASE: usize = 0x4005_3C00;
+}
+
+/// `SPI1` (`0x4001_C000`) register addresses (GC9307 LCD bus).
+pub mod spi1 {
+    /// Base address of `CM_SPI1`.
+    pub const BASE: usize = 0x4001_C000;
+    /// Data register (`DR`, u32).
+    pub const DR: usize = BASE;
+    /// Control register 1 (`CR1`, u32).
+    pub const CR1: usize = BASE + 0x04;
+    /// Config register 1 (`CFG1`, u32).
+    pub const CFG1: usize = BASE + 0x0C;
+    /// Status register (`SR`, u32): bit 1 = `IDLNF` (`1` = busy, `0` = idle).
+    pub const SR: usize = BASE + 0x14;
+    /// Config register 2 (`CFG2`, u32).
+    pub const CFG2: usize = BASE + 0x18;
+}
+
+/// `TMRA_5` (`0x4001_6400`) register addresses (LCD backlight PWM on `PB3`, ch index 4).
+pub mod tmra5 {
+    /// Base address of `CM_TMRA_5`.
+    pub const BASE: usize = 0x4001_6400;
+    /// Period register (`PERAR`, u16).
+    pub const PERAR: usize = BASE + 0x04;
+    /// Channel 5 (index 4) compare register (`CMPAR5`, u16).
+    pub const CMPAR5: usize = BASE + 0x40 + 4 * 4;
+    /// Base control register (`BCSTR`, u8): bit 0 = START, bit 1 = DIR (count up).
+    pub const BCSTR: usize = BASE + 0x80;
+    /// Channel 5 (index 4) PWM control register (`PCONR5`, u16): bit 12 = `OUTEN`.
+    pub const PCONR5: usize = BASE + 0x140 + 4 * 4;
+}
+
+/// Reads an 8-bit MMIO register.
+///
+/// # Safety
+///
+/// `addr` must be a valid, readable HC32F460 peripheral register address.
+#[inline]
+pub unsafe fn read_u8(addr: usize) -> u8 {
+    // SAFETY: Caller guarantees `addr` is a valid readable MMIO register.
+    unsafe { read_volatile(addr as *const u8) }
+}
+
+/// Writes an 8-bit MMIO register.
+///
+/// # Safety
+///
+/// `addr` must be a valid, writable HC32F460 peripheral register address.
+#[inline]
+pub unsafe fn write_u8(addr: usize, val: u8) {
+    // SAFETY: Caller guarantees `addr` is a valid writable MMIO register.
+    unsafe { write_volatile(addr as *mut u8, val) }
+}
+
+/// Reads a 16-bit MMIO register.
+///
+/// # Safety
+///
+/// `addr` must be a valid, 2-byte aligned readable MMIO register address.
+#[inline]
+pub unsafe fn read_u16(addr: usize) -> u16 {
+    // SAFETY: Caller guarantees `addr` is a valid aligned readable MMIO register.
+    unsafe { read_volatile(addr as *const u16) }
+}
+
+/// Writes a 16-bit MMIO register.
+///
+/// # Safety
+///
+/// `addr` must be a valid, 2-byte aligned writable MMIO register address.
+#[inline]
+pub unsafe fn write_u16(addr: usize, val: u16) {
+    // SAFETY: Caller guarantees `addr` is a valid aligned writable MMIO register.
+    unsafe { write_volatile(addr as *mut u16, val) }
+}
+
+/// Reads a 32-bit MMIO register.
+///
+/// # Safety
+///
+/// `addr` must be a valid, 4-byte aligned readable MMIO register address.
+#[inline]
+pub unsafe fn read_u32(addr: usize) -> u32 {
+    // SAFETY: Caller guarantees `addr` is a valid aligned readable MMIO register.
+    unsafe { read_volatile(addr as *const u32) }
+}
+
+/// Writes a 32-bit MMIO register.
+///
+/// # Safety
+///
+/// `addr` must be a valid, 4-byte aligned writable MMIO register address.
+#[inline]
+pub unsafe fn write_u32(addr: usize, val: u32) {
+    // SAFETY: Caller guarantees `addr` is a valid aligned writable MMIO register.
+    unsafe { write_volatile(addr as *mut u32, val) }
+}
