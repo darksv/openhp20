@@ -103,6 +103,23 @@ pub fn delay_us(us: u32) {
     cortex_m::asm::delay(us.saturating_mul(SYSCLK_HZ / 1_000_000));
 }
 
+/// Triggers an ARM Cortex-M system reset (`SCB->AIRCR` `SYSRESETREQ`).
+///
+/// If the user holds the `R` (`PH2`) button across the reset, the factory
+/// bootloader enters `"USB Connection"` mode immediately without replugging USB-C.
+pub fn system_reset() -> ! {
+    crate::gpio::force_heater_safe_off();
+    // SAFETY: Standard Cortex-M4 SCB->AIRCR SYSRESETREQ sequence.
+    unsafe {
+        cortex_m::asm::dsb();
+        regs::write_u32(0xE000_ED0C, 0x05FA_0004);
+        cortex_m::asm::dsb();
+    }
+    loop {
+        cortex_m::asm::nop();
+    }
+}
+
 unsafe fn set_clock_div(div: u32) {
     // SAFETY: Caller unlocked FCG and CMU registers.
     unsafe {

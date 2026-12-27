@@ -54,6 +54,7 @@ fn main() -> ! {
     let mut fan_pct: u8 = 0;
     let mut prev_l = ButtonState::Released;
     let mut prev_r = ButtonState::Released;
+    let mut both_hold_ticks: u8 = 0;
     let mut pd_poll_div: u8 = 0;
     let mut pd_info = ch224q::read_pd_info();
     let flash_last_written = find_last_written_flash_offset();
@@ -62,13 +63,24 @@ fn main() -> ! {
         let btn_l = read_button(Port::C, 13);
         let btn_r = read_button(Port::H, 2);
 
-        if btn_l == ButtonState::Pressed && prev_l == ButtonState::Released {
-            fan_pct = fan_pct.saturating_sub(25);
-            fan::set_percent(fan_pct);
-        }
-        if btn_r == ButtonState::Pressed && prev_r == ButtonState::Released {
-            fan_pct = (fan_pct + 25).min(100);
-            fan::set_percent(fan_pct);
+        // Hold L + R for ~1.2s to reset cleanly into the factory USB bootloader
+        // (keep R held for ~2s during reset so the bootloader sees R pressed).
+        if btn_l == ButtonState::Pressed && btn_r == ButtonState::Pressed {
+            both_hold_ticks = both_hold_ticks.saturating_add(1);
+            if both_hold_ticks >= 15 {
+                fan::set_percent(0);
+                clock::system_reset();
+            }
+        } else {
+            both_hold_ticks = 0;
+            if btn_l == ButtonState::Pressed && prev_l == ButtonState::Released {
+                fan_pct = fan_pct.saturating_sub(25);
+                fan::set_percent(fan_pct);
+            }
+            if btn_r == ButtonState::Pressed && prev_r == ButtonState::Released {
+                fan_pct = (fan_pct + 25).min(100);
+                fan::set_percent(fan_pct);
+            }
         }
         prev_l = btn_l;
         prev_r = btn_r;
