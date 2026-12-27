@@ -106,6 +106,12 @@ impl RepairEngine {
         self.sp_c = 25.0;
     }
 
+    /// Returns the current [`RepairPhase`].
+    #[must_use]
+    pub const fn phase(&self) -> RepairPhase {
+        self.phase
+    }
+
     /// Advances the repair session by `dt_ms` (nominally `40 ms`).
     pub fn step(&mut self, plate_deci_c: i16, dt_ms: u16) -> RepairStepOutput {
         let clamped_ms = dt_ms.clamp(1, 200);
