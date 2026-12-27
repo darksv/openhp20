@@ -41,8 +41,15 @@ pub const fn adc_to_vin_mv(raw: u16) -> u16 {
 }
 
 /// Converts raw 12-bit `ADC1 CH0` (`PA0`) sample to millivolts (`0..3300 mV`).
+#[must_use]
 pub const fn adc_to_mv(raw: u16) -> u16 {
     (((raw as u32) * 3_300) >> 12) as u16
+}
+
+/// Converts raw 12-bit `ADC1 CH2` (`PA2`) heater shunt reading to milliamperes (stock V1.8 scaling).
+#[must_use]
+pub const fn adc_to_curr_ma(raw: u16) -> u16 {
+    ((((raw as u32) * 3_300) >> 12) * 10 / 3) as u16
 }
 
 /// Converts raw 12-bit `ADC1 CH1` (`PA1`) NTC sample to tenths of °C.

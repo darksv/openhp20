@@ -4,6 +4,7 @@
 
 pub mod adc;
 pub mod backlight;
+pub mod bt;
 pub mod buttons;
 pub mod buzzer;
 pub mod ch224q;

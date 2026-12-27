@@ -15,7 +15,7 @@ use embedded_graphics::{
     },
     pixelcolor::Rgb565,
     prelude::*,
-    primitives::{PrimitiveStyle, Rectangle},
+    primitives::Rectangle,
     text::{Alignment, Text},
 };
 use heapless::String;
@@ -106,9 +106,9 @@ pub enum RenderProgress {
 #[derive(Debug, Clone, Copy)]
 pub struct UiRenderer {
     active_page: Option<VisualPage>,
-    /// Next slice `0..7` during a full-screen transition (`7` = steady-state incremental updates).
+    /// Next slice `0..9` during a full-screen transition (`9` = steady-state incremental updates).
     transition_slice: u8,
-    /// Round-robin phase `0..3` for steady-state incremental refreshes (bounds SPI per tick).
+    /// Round-robin phase `0..4` for steady-state incremental refreshes (bounds SPI per tick).
     steady_phase: u8,
     hero: HeroTempCache,
 }
@@ -139,7 +139,7 @@ impl UiRenderer {
         self.hero.invalidate();
     }
 
-    /// Renders at most one bounded SPI slice (`<= 20,000 px`, `< 13 ms` @ 25 MHz) of `snap`.
+    /// Renders at most one bounded SPI slice (`<= 17,500 px`, `< 20 ms` on hardware) of `snap`.
     ///
     /// # Errors
     /// Propagates any error returned by `display`.
@@ -159,20 +159,20 @@ impl UiRenderer {
             self.hero.invalidate();
         }
 
-        if self.transition_slice < 7 {
+        if self.transition_slice < 9 {
             let slice = self.transition_slice;
             self.transition_slice += 1;
             self.draw_transition_slice(display, page, slice, snap)?;
-            return Ok(if self.transition_slice < 7 {
+            return Ok(if self.transition_slice < 9 {
                 RenderProgress::MoreSlicesPending
             } else {
                 RenderProgress::Idle
             });
         }
 
-        // Steady-state round-robin incremental refresh: each phase stays well under 18,000 px.
+        // Steady-state 4-phase round-robin: keeps every base-loop tick well under 20 ms.
         let phase = self.steady_phase;
-        self.steady_phase = (self.steady_phase + 1) % 3;
+        self.steady_phase = (self.steady_phase + 1) % 4;
         self.draw_incremental_phase(display, page, phase, snap)?;
         Ok(RenderProgress::Idle)
     }
@@ -187,8 +187,8 @@ impl UiRenderer {
     where
         D: DrawTarget<Color = Rgb565>,
     {
-        // Slices 0..3 clear background bands (each <= 14,080 px = ~9 ms max).
-        // Slices 4..6 paint foreground widgets in 3 bounded passes.
+        // Slices 0..5 clear compact 24-32 px bands (<= 10,240 px each).
+        // Slices 5..8 paint foreground widgets in 4 bounded passes.
         match slice {
             0 => {
                 let band_bg = if page == VisualPage::FaultOverlay {
@@ -205,20 +205,25 @@ impl UiRenderer {
                 draw_topbar(display, page, snap)
             }
             1 => display.fill_solid(
-                &Rectangle::new(Point::new(0, 24), Size::new(DISPLAY_WIDTH, 44)),
+                &Rectangle::new(Point::new(0, 24), Size::new(DISPLAY_WIDTH, 32)),
                 BG,
             ),
             2 => display.fill_solid(
-                &Rectangle::new(Point::new(0, 68), Size::new(DISPLAY_WIDTH, 44)),
+                &Rectangle::new(Point::new(0, 56), Size::new(DISPLAY_WIDTH, 32)),
                 BG,
             ),
             3 => display.fill_solid(
-                &Rectangle::new(Point::new(0, 112), Size::new(DISPLAY_WIDTH, 36)),
+                &Rectangle::new(Point::new(0, 88), Size::new(DISPLAY_WIDTH, 32)),
                 BG,
             ),
-            4 => self.draw_incremental_phase(display, page, 0, snap),
-            5 => self.draw_incremental_phase(display, page, 1, snap),
-            _ => self.draw_incremental_phase(display, page, 2, snap),
+            4 => display.fill_solid(
+                &Rectangle::new(Point::new(0, 120), Size::new(DISPLAY_WIDTH, 28)),
+                BG,
+            ),
+            5 => self.draw_incremental_phase(display, page, 0, snap),
+            6 => self.draw_incremental_phase(display, page, 1, snap),
+            7 => self.draw_incremental_phase(display, page, 2, snap),
+            _ => self.draw_incremental_phase(display, page, 3, snap),
         }
     }
 
@@ -260,9 +265,9 @@ impl UiRenderer {
                     }
                     VisualPage::ReflowSelect => draw_reflow_select_tabs(display, snap)?,
                     VisualPage::ReflowReady => draw_reflow_ready_body(display, snap)?,
-                    VisualPage::ReflowCustom => draw_custom_rows(display, snap, 0, 2)?,
-                    VisualPage::RepairGrid => draw_repair_grid_row(display, snap, 0)?,
-                    VisualPage::Settings => draw_settings_rows(display, snap, 0, 2)?,
+                    VisualPage::ReflowCustom => draw_custom_rows(display, snap, 0, 1)?,
+                    VisualPage::RepairGrid => {}
+                    VisualPage::Settings => draw_settings_rows(display, snap, 0, 1)?,
                     VisualPage::SystemInfo => draw_sysinfo_rows(display, snap, 0, 3)?,
                     VisualPage::Sleep => draw_sleep_body(display, snap)?,
                     VisualPage::FaultOverlay => draw_fault_body(display, snap)?,
@@ -279,30 +284,29 @@ impl UiRenderer {
                     draw_curve_strip(display, snap, 1)?;
                 }
                 VisualPage::ReflowSelect => draw_reflow_select_body(display, snap)?,
-                VisualPage::ReflowCustom => draw_custom_rows(display, snap, 2, 4)?,
-                VisualPage::RepairGrid => draw_repair_grid_row(display, snap, 1)?,
-                VisualPage::Settings => draw_settings_rows(display, snap, 2, 4)?,
+                VisualPage::ReflowCustom => draw_custom_rows(display, snap, 1, 3)?,
+                VisualPage::RepairGrid => draw_repair_grid_row(display, snap, 0)?,
+                VisualPage::Settings => draw_settings_rows(display, snap, 1, 3)?,
                 VisualPage::SystemInfo => draw_sysinfo_rows(display, snap, 3, 6)?,
                 _ => {}
             },
-            _ => {
-                match page {
-                    VisualPage::Home => draw_home_dock(display, snap)?,
-                    VisualPage::HeatNormal
-                    | VisualPage::ReflowReady
-                    | VisualPage::RepairReady
-                    | VisualPage::RepairActive => {
-                        draw_power_or_arm_bar(display, snap)?;
-                    }
-                    VisualPage::HeatCurve | VisualPage::ReflowActive => {
-                        draw_curve_strip(display, snap, 2)?;
-                    }
-                    VisualPage::ReflowCustom => draw_custom_rows(display, snap, 4, 5)?,
-                    VisualPage::Settings => draw_settings_rows(display, snap, 4, 5)?,
-                    _ => {}
+            2 => match page {
+                VisualPage::Home => draw_home_dock(display, snap)?,
+                VisualPage::HeatNormal
+                | VisualPage::ReflowReady
+                | VisualPage::RepairReady
+                | VisualPage::RepairActive => {
+                    draw_power_or_arm_bar(display, snap)?;
                 }
-                draw_footer(display, page, snap)?;
-            }
+                VisualPage::HeatCurve | VisualPage::ReflowActive => {
+                    draw_curve_strip(display, snap, 2)?;
+                }
+                VisualPage::ReflowCustom => draw_custom_rows(display, snap, 3, 5)?,
+                VisualPage::RepairGrid => draw_repair_grid_row(display, snap, 1)?,
+                VisualPage::Settings => draw_settings_rows(display, snap, 3, 5)?,
+                _ => {}
+            },
+            _ => draw_footer(display, page, snap)?,
         }
         Ok(())
     }
@@ -316,6 +320,29 @@ fn plate_temp_color(plate_raw_deci_c: i16, heating: bool) -> Rgb565 {
     } else {
         TEXT_MAIN
     }
+}
+
+fn draw_border_rect<D>(display: &mut D, rect: Rectangle, color: Rgb565) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let x = rect.top_left.x;
+    let y = rect.top_left.y;
+    let w = rect.size.width;
+    let h = rect.size.height;
+    if w < 2 || h < 2 {
+        return Ok(());
+    }
+    display.fill_solid(&Rectangle::new(Point::new(x, y), Size::new(w, 1)), color)?;
+    display.fill_solid(
+        &Rectangle::new(Point::new(x, y + h.cast_signed() - 1), Size::new(w, 1)),
+        color,
+    )?;
+    display.fill_solid(&Rectangle::new(Point::new(x, y), Size::new(1, h)), color)?;
+    display.fill_solid(
+        &Rectangle::new(Point::new(x + w.cast_signed() - 1, y), Size::new(1, h)),
+        color,
+    )
 }
 
 fn draw_text_bg<D>(
@@ -438,8 +465,7 @@ where
 {
     let rect = Rectangle::new(Point::new(190, 30), Size::new(124, 78));
     display.fill_solid(&rect, CARD_BG)?;
-    rect.into_styled(PrimitiveStyle::with_stroke(BORDER, 1))
-        .draw(display)?;
+    draw_border_rect(display, rect, BORDER)?;
 
     let mut l1: String<20> = String::new();
     let mut l2: String<20> = String::new();
@@ -555,8 +581,7 @@ where
         let fg = if is_sel { AMBER } else { TEXT_MAIN };
         let rect = Rectangle::new(Point::new(x, 114), Size::new(74, 28));
         display.fill_solid(&rect, fill)?;
-        rect.into_styled(PrimitiveStyle::with_stroke(border, 1))
-            .draw(display)?;
+        draw_border_rect(display, rect, border)?;
         Text::with_alignment(
             labels[i],
             Point::new(x + 37, 131),
@@ -578,8 +603,7 @@ where
 {
     let rect = Rectangle::new(Point::new(8, 116), Size::new(304, 22));
     display.fill_solid(&rect, CARD_BG)?;
-    rect.into_styled(PrimitiveStyle::with_stroke(BORDER, 1))
-        .draw(display)?;
+    draw_border_rect(display, rect, BORDER)?;
 
     if snap.arm_progress_pct > 0 {
         let w = (u32::from(snap.arm_progress_pct) * 300) / 100;
@@ -752,11 +776,7 @@ where
         let fg = if active { AMBER } else { TEXT_MAIN };
         let r = Rectangle::new(Point::new(x, 30), Size::new(74, 24));
         display.fill_solid(&r, fill)?;
-        r.into_styled(PrimitiveStyle::with_stroke(
-            if active { AMBER } else { BORDER },
-            1,
-        ))
-        .draw(display)?;
+        draw_border_rect(display, r, if active { AMBER } else { BORDER })?;
         Text::with_alignment(
             lbl,
             Point::new(x + 37, 45),
@@ -873,11 +893,7 @@ where
         let fill = if active { CARD_SEL_BG } else { CARD_BG };
         let rect = Rectangle::new(Point::new(x, y), Size::new(148, 50));
         display.fill_solid(&rect, fill)?;
-        rect.into_styled(PrimitiveStyle::with_stroke(
-            if active { AMBER } else { BORDER },
-            1,
-        ))
-        .draw(display)?;
+        draw_border_rect(display, rect, if active { AMBER } else { BORDER })?;
         draw_text_bg(
             display,
             id.name(),
@@ -1517,8 +1533,8 @@ mod tests {
             let mut snap = base_snap;
             snap.screen = screen;
 
-            // Render all 7 transition slices + 3 steady-state phases.
-            for step in 0..10 {
+            // Render all 9 transition slices + 4 steady-state phases.
+            for step in 0..13 {
                 let mut target = SliceBudgetTarget {
                     pixels_this_slice: 0,
                     oob: 0,
@@ -1526,7 +1542,7 @@ mod tests {
                 let _ = renderer.render_slice(&mut target, &snap).expect("render");
                 assert_eq!(target.oob, 0, "OOB pixels on {screen:?} step {step}");
                 assert!(
-                    target.pixels_this_slice <= 22_000,
+                    target.pixels_this_slice <= 19_000,
                     "slice too heavy on {screen:?} step {step}: {} px",
                     target.pixels_this_slice
                 );

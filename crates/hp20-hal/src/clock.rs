@@ -1,9 +1,132 @@
 //! HC32F460 200 MHz PLL clock tree setup and busy-wait delays.
 
-use crate::regs::{self, cmu, efm, fcg, gpio, sramc};
+use crate::regs::{self, cmu, efm, fcg, gpio, sram_ret, sramc};
 
 /// System core clock frequency after [`init_200mhz`].
 pub const SYSCLK_HZ: u32 = 200_000_000;
+
+const BREADCRUMB_MAGIC: u32 = 0x4850_3230; // "HP20"
+
+/// Reason code stored in `SRAM_RET` crash/fault breadcrumbs (`0x200F_0000`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum BreadcrumbReason {
+    /// Panic handler executed.
+    Panic = 1,
+    /// `HardFault` exception handler executed.
+    HardFault = 2,
+    /// Critical latched safety fault recorded before reset.
+    SafetyFault = 3,
+}
+
+/// Crash and latched-fault breadcrumbs persisted across WDT/SW resets in `SRAM_RET`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrashBreadcrumbs {
+    /// Reason code (`1` = `Panic`, `2` = `HardFault`, `3` = `SafetyFault`).
+    pub reason: u32,
+    /// Active/latched safety fault bitmask (`FaultFlags`).
+    pub fault_bits: u16,
+    /// Last measured plate temperature (`0.1 °C`).
+    pub plate_deci_c: i16,
+    /// Last measured supply voltage (`mV`).
+    pub vin_mv: u16,
+    /// Uptime in whole seconds when the breadcrumb was written.
+    pub uptime_s: u32,
+}
+
+/// Reads and clears the HC32F460 `RMU_RSTF0` reset cause hint register.
+///
+/// Note: per `docs/design-v1.md` Section 4.3, the factory bootloader performs its own
+/// software reset before jumping to the app, so `RSTF0` is advisory; [`read_breadcrumbs`]
+/// is the primary post-mortem evidence.
+#[must_use]
+pub fn read_and_clear_reset_cause() -> u16 {
+    // SAFETY: `RMU_RSTF0` (`0x4005_40A0`) is a valid HC32F460 RMU status register.
+    unsafe {
+        let flags = regs::read_u16(cmu::RMU_RSTF0);
+        // Bit 15 (`CLRF`) clears latched reset status bits.
+        regs::write_u16(cmu::RMU_RSTF0, 0x8000);
+        flags
+    }
+}
+
+/// Writes CRC-32-protected crash/fault breadcrumbs into `SRAM_RET` (`0x200F_0000`).
+pub fn write_breadcrumbs(bc: CrashBreadcrumbs) {
+    let w0 = BREADCRUMB_MAGIC;
+    let w1 = bc.reason;
+    let w2 = u32::from(bc.fault_bits) | (u32::from(bc.plate_deci_c.cast_unsigned()) << 16);
+    let w3 = u32::from(bc.vin_mv);
+    let w4 = bc.uptime_s;
+    let crc = breadcrumb_crc(&[w0, w1, w2, w3, w4]);
+    let words = [w0, w1, w2, w3, w4, crc];
+
+    // SAFETY: `0x200F_0000` is the 4 KB `SRAM_RET` region mapped on HC32F460.
+    unsafe {
+        for (i, &w) in words.iter().enumerate() {
+            regs::write_u32(sram_ret::BREADCRUMB_BASE + i * 4, w);
+        }
+        cortex_m::asm::dsb();
+    }
+}
+
+/// Reads and validates `SRAM_RET` breadcrumbs (`None` on cold power-up or invalid CRC).
+#[must_use]
+pub fn read_breadcrumbs() -> Option<CrashBreadcrumbs> {
+    let mut words = [0u32; 6];
+    // SAFETY: Reading `SRAM_RET` (`0x200F_0000`) has no side effects.
+    unsafe {
+        for (i, slot) in words.iter_mut().enumerate() {
+            *slot = regs::read_u32(sram_ret::BREADCRUMB_BASE + i * 4);
+        }
+    }
+    if words[0] != BREADCRUMB_MAGIC {
+        return None;
+    }
+    if breadcrumb_crc(&words[..5]) != words[5] {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "lower/upper 16-bit packed fields"
+    )]
+    let fault_bits = words[2] as u16;
+    let plate_deci_c = ((words[2] >> 16) as u16).cast_signed();
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "vin_mv stored in low 16 bits"
+    )]
+    let vin_mv = words[3] as u16;
+    Some(CrashBreadcrumbs {
+        reason: words[1],
+        fault_bits,
+        plate_deci_c,
+        vin_mv,
+        uptime_s: words[4],
+    })
+}
+
+/// Clears stored `SRAM_RET` breadcrumbs.
+pub fn clear_breadcrumbs() {
+    // SAFETY: Zeroing the magic word in `SRAM_RET` invalidates old breadcrumbs.
+    unsafe {
+        regs::write_u32(sram_ret::BREADCRUMB_BASE, 0);
+        cortex_m::asm::dsb();
+    }
+}
+
+fn breadcrumb_crc(words: &[u32]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &w in words {
+        for b in w.to_le_bytes() {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+    }
+    !crc
+}
 
 /// Unlocks EFM, FCG, GPIO, CMU/PWC, and SRAM configuration registers.
 pub fn unlock_peripherals() {

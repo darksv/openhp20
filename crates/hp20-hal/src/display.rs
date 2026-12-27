@@ -117,17 +117,21 @@ impl Gc9307Display {
         let lo = u32::from(raw & 0xFF);
         gpio::write_pin(Port::B, 7, Level::High);
         gpio::write_pin(Port::B, 9, Level::Low);
-        // SAFETY: SPI1 is enabled in 8-bit TX-only master mode; polling IDLNF ensures byte completion.
+        // SAFETY: SPI1 is enabled in 8-bit TX-only master mode; TDEF (bit 5) pipelines bytes
+        // back-to-back and IDLNF (bit 1) guarantees shift completion before CS rises.
         unsafe {
             for _ in 0..count {
+                while (regs::read_u32(spi1::SR) & 0x20) == 0 {
+                    core::hint::spin_loop();
+                }
                 regs::write_u32(spi1::DR, hi);
-                while (regs::read_u32(spi1::SR) & 0x02) != 0 {
+                while (regs::read_u32(spi1::SR) & 0x20) == 0 {
                     core::hint::spin_loop();
                 }
                 regs::write_u32(spi1::DR, lo);
-                while (regs::read_u32(spi1::SR) & 0x02) != 0 {
-                    core::hint::spin_loop();
-                }
+            }
+            while (regs::read_u32(spi1::SR) & 0x02) != 0 {
+                core::hint::spin_loop();
             }
         }
         gpio::write_pin(Port::B, 9, Level::High);
@@ -226,18 +230,21 @@ impl DrawTarget for Gc9307Display {
             Self::set_window(x0, y0, x1, y1);
             gpio::write_pin(Port::B, 7, Level::High);
             gpio::write_pin(Port::B, 9, Level::Low);
-            // SAFETY: SPI1 is enabled in 8-bit TX-only master mode.
+            // SAFETY: SPI1 is enabled in 8-bit TX-only master mode; pipeline via TDEF (bit 5).
             unsafe {
                 for color in colors {
                     let raw = RawU16::from(color).into_inner();
+                    while (regs::read_u32(spi1::SR) & 0x20) == 0 {
+                        core::hint::spin_loop();
+                    }
                     regs::write_u32(spi1::DR, u32::from(raw >> 8));
-                    while (regs::read_u32(spi1::SR) & 0x02) != 0 {
+                    while (regs::read_u32(spi1::SR) & 0x20) == 0 {
                         core::hint::spin_loop();
                     }
                     regs::write_u32(spi1::DR, u32::from(raw & 0xFF));
-                    while (regs::read_u32(spi1::SR) & 0x02) != 0 {
-                        core::hint::spin_loop();
-                    }
+                }
+                while (regs::read_u32(spi1::SR) & 0x02) != 0 {
+                    core::hint::spin_loop();
                 }
             }
             gpio::write_pin(Port::B, 9, Level::High);

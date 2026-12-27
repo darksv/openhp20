@@ -61,6 +61,8 @@ pub mod cmu {
     pub const XTALCR: usize = 0x4005_4032;
     /// Oscillator stabilization status (`OSCSTBSR`, u8): bit 3 = XTAL, bit 5 = MPLL, bit 6 = UPLL.
     pub const OSCSTBSR: usize = 0x4005_403C;
+    /// Reset flag status register (`RMU_RSTF0`, u16): hardware reset cause hint.
+    pub const RMU_RSTF0: usize = 0x4005_40A0;
     /// XTAL stabilization wait register (`XTALSTBCR`, u8).
     pub const XTALSTBCR: usize = 0x4005_40A2;
     /// Main PLL configuration register (`PLLCFGR`, u32).
@@ -211,6 +213,32 @@ pub mod usbfs {
     pub const DOEPCTL_BASE: usize = BASE + 0xB00;
     /// Device OUT endpoint 0 transfer size register (`DOEPTSIZ0`).
     pub const DOEPTSIZ0: usize = BASE + 0xB10;
+}
+
+/// `USART4` (`0x4002_1400`) register addresses (strictly TX-only Bluetooth telemetry on `PB4`).
+pub mod usart4 {
+    /// Base address of `M4_USART4` (verified in stock V1.8 `0x12224`, `0x2837C`).
+    pub const BASE: usize = 0x4002_1400;
+    /// Status register (`SR`, u32): bit 7 = `TXE`, bit 6 = `TC`.
+    pub const SR: usize = BASE;
+    /// Data register (`DR`, low u16 = `TDR`).
+    pub const DR: usize = BASE + 0x04;
+    /// Baud rate register (`BRR`, u32): `[15:8]` = `DIV_INTEGER`, `[6:0]` = `DIV_FRACTION`.
+    pub const BRR: usize = BASE + 0x08;
+    /// Control register 1 (`CR1`, u32): bit 3 = `TE`, bit 2 = `RE` (always kept `0`).
+    pub const CR1: usize = BASE + 0x0C;
+    /// Control register 2 (`CR2`, u32): `0x0800` = 1 stop bit, internal clock.
+    pub const CR2: usize = BASE + 0x10;
+    /// Control register 3 (`CR3`, u32): `0` = no hardware flow control.
+    pub const CR3: usize = BASE + 0x14;
+    /// Prescaler register (`PR`, u32): `0` = `PCLK1 / 1`.
+    pub const PR: usize = BASE + 0x18;
+}
+
+/// Retention SRAM (`SRAM_RET`, 4 KB at `0x200F_0000`) for crash/fault breadcrumbs.
+pub mod sram_ret {
+    /// Start address of `SRAM_RET` (survives WDT and software resets while powered).
+    pub const BREADCRUMB_BASE: usize = 0x200F_0000;
 }
 
 /// Reads an 8-bit MMIO register.
