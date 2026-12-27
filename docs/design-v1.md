@@ -18,6 +18,18 @@ Unified architecture for **OpenHP20 v1.0** synthesized from thermal/SMT control,
 - Full feature parity with stock HP20 (`HEAT`, `REFLOW`, 4 `REPAIR` presets, full settings & protections) while fixing lead-free `SAC305` reflow and clunky navigation.
 - Single-fault safety mindset: impossible accidental heater start, 1-action instant emergency STOP, RX pin disconnected on Bluetooth, power-loss-safe NV flash.
 
+### Stock `V1.8` vs. OpenHP20 v1.0 (Evidence from Decompilation)
+
+| Area | Stock `V1.8` (Verified in Binary) | **OpenHP20 v1.0** |
+| :--- | :--- | :--- |
+| **Hardware Watchdog** | **None (`0` references to `M4_WDT` / `M4_SWDT`)** — a hang while heating leaves the heater ON indefinitely | **Hardware `M4_WDT` (`2.68 s`)**, fed once per `20 ms` loop (kept fed in `FaultLatched` so latches stay visible) |
+| **Runaway / Open-TC** | No thermal runaway, no detached/open thermocouple detection, no welded-MOSFET check | All stock interlocks **+** energy-normalized runaway (`> 3 °C`), open/glitch TC, boot & runtime off-state `CH2` check |
+| **PID & Honest Readout** | Simple **PI (`Kd = 0`) in raw `%` PWM**; `FUN_00025d10` cosmetically clamps displayed temp to setpoint for up to `+8 °C` overshoot | **Power-domain PID (Watts)** + physical feed-forward + derivative-on-measurement + **100% honest readout** |
+| **Reflow (`SAC305`)** | Rigid wall-clock timers (`Up/Keep/Weld/Cool`), no ramp-rate ceiling, no FR-4 ΔT compensation, no TAL tracking | Piecewise-linear `T(t)` (`<= 3 °C/s`), power-gated ramp pacing, pre-start feasibility check, dual TAL & `tal_max` abort |
+| **Bluetooth** | Bidirectional, unauthenticated BLE control (remote phone can start heating) | Default **radio OFF** (`AT+SBSW0`/`AT+SSSW0`); optional **RO TELEMETRY** with `PB5` RX physically disconnected |
+| **Runtime USB** | **None (`0` references to `USBFS`)** — USB only works in bootloader | Native `/dev/openhp20`: `25 Hz` CSV telemetry + hands-free flashing (`< 50 °C` guard) |
+| **NV Flash Storage** | Erases entire 8 KB Sector `0x7C000` on every config save | Unified 64-byte **A/B ping-pong log** across Sectors 61–62 with CRC-32, two-phase commit & atomic header swap |
+
 ---
 
 ## 1. System Architecture & Loop Cadence
@@ -93,12 +105,12 @@ Countdown starts **once `T_plate >= target - 3.0 °C`**, chimes at `0:10` and `0
 
 | Preset | Typical Use | Default Temp | Default Timer | Max Ramp |
 | :--- | :--- | ---: | ---: | ---: |
-| **Debonding** *(open)* | BGA underfill / glue softening (dial to `85 °C` for OCA/glass) | **160 °C** | **3:00** | `2.0 °C/s` |
-| **Delamination** | Dual-layer smartphone logic-board separation | **190 °C** | **2:30** | `2.0 °C/s` |
-| **Lamination** | Dual-layer board re-bonding & alignment | **185 °C** | **2:00** | `1.5 °C/s` |
-| **Reballing** | BGA solder ball reflow (SAC305; dial to `220 °C` for SnPb) | **255 °C** | **1:30** | `2.5 °C/s` |
+| **Debonding** | Screen/adhesive removal (raise to `~160 °C` for BGA underfill) | **100 °C** | **2:00** | `2.0 °C/s` |
+| **Delamination** | Display/OCA separation (raise to `~190 °C` for dual-layer boards) | **80 °C** | **2:00** | `2.0 °C/s` |
+| **Lamination** | Display/OCA re-bonding (raise to `~185 °C` for dual-layer boards) | **80 °C** | **2:00** | `1.5 °C/s` |
+| **Reballing** | BGA solder ball reflow (`SAC305`; dial to `220 °C` for `SnPb`) | **255 °C** | **2:00** | `2.5 °C/s` |
 
-Stock defaults from the manual, for comparison: Debonding 100 °C, Delamination 80 °C, Lamination 80 °C, Reballing 260 °C, all 2:00. The Debonding default is still to be decided. The Delamination and Lamination defaults above are over 100 °C hotter than stock and need the same decision.
+Defaults match stock HP20's conservative display-safe temperatures (`100 / 80 / 80 °C`) so users coming from stock cannot accidentally overheat a phone display; all 4 presets are editable (`50..=300 °C`, `0:30..=30:00`) and persisted in NV flash.
 
 ---
 
