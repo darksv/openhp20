@@ -10,3 +10,4 @@ pub mod display;
 pub mod fan;
 pub mod gpio;
 pub mod regs;
+pub mod usb;

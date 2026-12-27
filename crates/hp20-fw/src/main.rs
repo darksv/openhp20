@@ -1,4 +1,4 @@
-//! `OpenHP20` Milestone 2 hardware diagnostic firmware for Alientek HP20 (HC32F460).
+//! `OpenHP20` hardware diagnostic + USB CDC-ACM console firmware for Alientek HP20.
 //!
 //! Safety invariant: heater outputs (`PA6` enable and `PB8` PWM) are locked
 //! HIGH (inactive) immediately at reset and inside the panic handler.
@@ -6,8 +6,10 @@
 #![no_std]
 #![no_main]
 
-use core::panic::PanicInfo;
+use core::{fmt::Write, panic::PanicInfo};
+use cortex_m::singleton;
 use cortex_m_rt::entry;
+use heapless::String;
 use hp20_core::{
     sensors,
     ui::{self, ButtonState, DiagState},
@@ -19,10 +21,33 @@ use hp20_hal::{
     fan,
     gpio::{self, Level, Port},
     regs,
+    usb::{self, Hp20UsbBus},
 };
+use usb_device::prelude::{StringDescriptors, UsbDevice, UsbDeviceBuilder, UsbError, UsbVidPid};
+use usbd_serial::{SerialPort, USB_CLASS_CDC};
 
 const APP_BASE_ADDR: u32 = 0x0000_A000;
 const SCB_VTOR: usize = 0xE000_ED08;
+
+/// Bootloader region on HC32F460 (`0x0000_0000..0x0000_A000`, 40 KB).
+const BOOTLOADER_BASE: usize = 0x0000_0000;
+const BOOTLOADER_LEN: usize = 0xA000;
+
+/// Main loop cadence: 200 fast USB-polling iterations of 500 us = ~100 ms per UI tick.
+const USB_TICKS_PER_UI_UPDATE: u16 = 200;
+
+struct Telemetry {
+    plate_deci_c: i16,
+    tc_mv: u16,
+    ntc_deci_c: Option<i16>,
+    ntc_raw: u16,
+    vin_mv: u16,
+    curr_raw: u16,
+    fan_sense_mv: u16,
+    pd_max_ma: Option<u16>,
+    pd_status: u8,
+    fan_pct: u8,
+}
 
 #[entry]
 fn main() -> ! {
@@ -51,76 +76,293 @@ fn main() -> ! {
     let _ = ui::draw_diag_static(&mut display);
     backlight::init(80);
 
+    // 5. Bring up USB Full-Speed CDC-ACM serial console (/dev/ttyACM0).
+    let ep_memory = singleton!(: [u32; 512] = [0; 512]).expect("USB EP memory singleton");
+    let usb_bus = usb::new_bus(ep_memory);
+    let mut serial = SerialPort::new(&usb_bus);
+    let mut usb_dev = UsbDeviceBuilder::new(&usb_bus, UsbVidPid(0x1209, 0x4850))
+        .strings(&[StringDescriptors::default()
+            .manufacturer("OpenHP20")
+            .product("HP20 USB Serial Console")
+            .serial_number("OPENHP20-01")])
+        .expect("USB string descriptors")
+        .device_class(USB_CLASS_CDC)
+        .max_packet_size_0(64)
+        .expect("valid EP0 packet size")
+        .build();
+    usb::post_init_hc32f460();
+
     let mut fan_pct: u8 = 0;
     let mut prev_l = ButtonState::Released;
     let mut prev_r = ButtonState::Released;
     let mut both_hold_ticks: u8 = 0;
     let mut pd_poll_div: u8 = 0;
+    let mut ui_div: u16 = USB_TICKS_PER_UI_UPDATE;
     let mut pd_info = ch224q::read_pd_info();
     let flash_last_written = find_last_written_flash_offset();
 
+    let mut cmd_buf: String<64> = String::new();
+    let mut last_tel = sample_telemetry(&mut adc, pd_info, fan_pct);
+
     loop {
-        let btn_l = read_button(Port::C, 13);
-        let btn_r = read_button(Port::H, 2);
-
-        // Hold L + R for ~1.2s to reset cleanly into the factory USB bootloader
-        // (keep R held for ~2s during reset so the bootloader sees R pressed).
-        if btn_l == ButtonState::Pressed && btn_r == ButtonState::Pressed {
-            both_hold_ticks = both_hold_ticks.saturating_add(1);
-            if both_hold_ticks >= 15 {
-                fan::set_percent(0);
-                clock::system_reset();
-            }
-        } else {
-            both_hold_ticks = 0;
-            if btn_l == ButtonState::Pressed && prev_l == ButtonState::Released {
-                fan_pct = fan_pct.saturating_sub(25);
-                fan::set_percent(fan_pct);
-            }
-            if btn_r == ButtonState::Pressed && prev_r == ButtonState::Released {
-                fan_pct = (fan_pct + 25).min(100);
-                fan::set_percent(fan_pct);
-            }
-        }
-        prev_l = btn_l;
-        prev_r = btn_r;
-
-        let raw = adc.read_averaged();
-        let tc_mv = sensors::adc_to_mv(raw.tc_raw);
-        let ntc_deci_c = sensors::ntc_raw_to_deci_c(raw.ntc_raw);
-        let vin_mv = sensors::adc_to_vin_mv(raw.vin_raw);
-        let fan_sense_mv = sensors::adc_to_mv(raw.fan_raw);
-        // Stock V1.8 CJC formula: plate = tc(mv) + (ntc - 25 C)
-        let tc_deci_c = sensors::thermocouple_mv_to_deci_c(tc_mv);
-        let cjc_delta = ntc_deci_c.map_or(0, |ntc| ntc - 250);
-        let plate_deci_c = tc_deci_c + cjc_delta;
-
-        pd_poll_div = pd_poll_div.wrapping_add(1);
-        if pd_poll_div >= 10 {
-            pd_poll_div = 0;
-            pd_info = ch224q::read_pd_info();
-        }
-
-        let _ = ui::draw_diag_dynamic(
-            &mut display,
-            DiagState {
-                plate_deci_c,
-                tc_mv,
-                ntc_deci_c,
-                ntc_raw: raw.ntc_raw,
-                vin_mv,
-                curr_raw: raw.current_raw,
-                fan_sense_mv,
-                pd_max_ma: pd_info.map(|p| p.max_current_ma),
-                pd_status: pd_info.map_or(0, |p| p.status_reg),
-                fan_pct,
-                btn_l,
-                btn_r,
-                flash_last_written,
-            },
+        // Poll USB frequently so enumeration and bulk transfers stay responsive.
+        poll_usb_console(
+            &mut usb_dev,
+            &mut serial,
+            &mut cmd_buf,
+            &mut last_tel,
+            &mut fan_pct,
         );
 
-        clock::delay_ms(80);
+        ui_div = ui_div.saturating_add(1);
+        if ui_div >= USB_TICKS_PER_UI_UPDATE {
+            ui_div = 0;
+
+            let btn_l = read_button(Port::C, 13);
+            let btn_r = read_button(Port::H, 2);
+
+            // Hold L + R for ~1.5s to reset cleanly into the factory USB bootloader
+            // (keep R held during reset so the bootloader enters "USB Connection").
+            if btn_l == ButtonState::Pressed && btn_r == ButtonState::Pressed {
+                both_hold_ticks = both_hold_ticks.saturating_add(1);
+                if both_hold_ticks >= 15 {
+                    fan::set_percent(0);
+                    clock::system_reset();
+                }
+            } else {
+                both_hold_ticks = 0;
+                if btn_l == ButtonState::Pressed && prev_l == ButtonState::Released {
+                    fan_pct = fan_pct.saturating_sub(25);
+                    fan::set_percent(fan_pct);
+                }
+                if btn_r == ButtonState::Pressed && prev_r == ButtonState::Released {
+                    fan_pct = (fan_pct + 25).min(100);
+                    fan::set_percent(fan_pct);
+                }
+            }
+            prev_l = btn_l;
+            prev_r = btn_r;
+
+            pd_poll_div = pd_poll_div.wrapping_add(1);
+            if pd_poll_div >= 10 {
+                pd_poll_div = 0;
+                pd_info = ch224q::read_pd_info();
+            }
+
+            last_tel = sample_telemetry(&mut adc, pd_info, fan_pct);
+
+            let _ = ui::draw_diag_dynamic(
+                &mut display,
+                DiagState {
+                    plate_deci_c: last_tel.plate_deci_c,
+                    tc_mv: last_tel.tc_mv,
+                    ntc_deci_c: last_tel.ntc_deci_c,
+                    ntc_raw: last_tel.ntc_raw,
+                    vin_mv: last_tel.vin_mv,
+                    curr_raw: last_tel.curr_raw,
+                    fan_sense_mv: last_tel.fan_sense_mv,
+                    pd_max_ma: last_tel.pd_max_ma,
+                    pd_status: last_tel.pd_status,
+                    fan_pct,
+                    btn_l,
+                    btn_r,
+                    flash_last_written,
+                },
+            );
+        }
+
+        clock::delay_us(500);
+    }
+}
+
+fn poll_usb_console(
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+    cmd_buf: &mut String<64>,
+    last_tel: &mut Telemetry,
+    fan_pct: &mut u8,
+) {
+    let mut rx_buf = [0u8; 64];
+    if usb_dev.poll(&mut [serial])
+        && let Ok(count) = serial.read(&mut rx_buf)
+    {
+        for &b in &rx_buf[..count] {
+            match b {
+                b'\r' | b'\n' => {
+                    if !cmd_buf.is_empty() {
+                        handle_command(cmd_buf.as_str(), usb_dev, serial, last_tel, fan_pct);
+                        cmd_buf.clear();
+                    }
+                }
+                0x08 | 0x7F => {
+                    let _ = cmd_buf.pop();
+                }
+                0x20..=0x7E => {
+                    let _ = cmd_buf.push(char::from(b));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn sample_telemetry(adc: &mut Adc1, pd_info: Option<ch224q::PdInfo>, fan_pct: u8) -> Telemetry {
+    let raw = adc.read_averaged();
+    let tc_mv = sensors::adc_to_mv(raw.tc_raw);
+    let ntc_deci_c = sensors::ntc_raw_to_deci_c(raw.ntc_raw);
+    let vin_mv = sensors::adc_to_vin_mv(raw.vin_raw);
+    let fan_sense_mv = sensors::adc_to_mv(raw.fan_raw);
+    let tc_deci_c = sensors::thermocouple_mv_to_deci_c(tc_mv);
+    let cjc_delta = ntc_deci_c.map_or(0, |ntc| ntc - 250);
+    let plate_deci_c = tc_deci_c + cjc_delta;
+
+    Telemetry {
+        plate_deci_c,
+        tc_mv,
+        ntc_deci_c,
+        ntc_raw: raw.ntc_raw,
+        vin_mv,
+        curr_raw: raw.current_raw,
+        fan_sense_mv,
+        pd_max_ma: pd_info.map(|p| p.max_current_ma),
+        pd_status: pd_info.map_or(0, |p| p.status_reg),
+        fan_pct,
+    }
+}
+
+fn handle_command(
+    line: &str,
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+    tel: &mut Telemetry,
+    fan_pct: &mut u8,
+) {
+    let cmd = line.trim();
+    let mut out: String<160> = String::new();
+
+    if cmd == "help" {
+        usb_write_all(
+            usb_dev,
+            serial,
+            b"OpenHP20 USB Console (heater LOCKED OFF)\r\n\
+              Commands:\r\n\
+              \x20 help         - show this help\r\n\
+              \x20 status       - print live sensors & USBFS CID\r\n\
+              \x20 fan <0-100>  - set fan PWM percent\r\n\
+              \x20 dumpboot     - dump 40 KB bootloader (0x00000000..0x00009FFF) as hex + CRC32\r\n\
+              \x20 reboot       - trigger system reset\r\n",
+        );
+    } else if cmd == "status" {
+        let ntc = tel.ntc_deci_c.unwrap_or(-999);
+        let pd_ma = tel.pd_max_ma.unwrap_or(0);
+        let _ = write!(
+            out,
+            "plate_dC={} tc_mV={} ntc_dC={} ntc_raw={} vin_mV={} curr_raw={} fan_pct={} fan_mV={} pd_mA={} pd_st=0x{:02X} usb_cid=0x{:08X}\r\n",
+            tel.plate_deci_c,
+            tel.tc_mv,
+            ntc,
+            tel.ntc_raw,
+            tel.vin_mv,
+            tel.curr_raw,
+            tel.fan_pct,
+            tel.fan_sense_mv,
+            pd_ma,
+            tel.pd_status,
+            usb::core_id(),
+        );
+        usb_write_all(usb_dev, serial, out.as_bytes());
+    } else if let Some(arg) = cmd.strip_prefix("fan ") {
+        if let Ok(pct) = arg.trim().parse::<u8>() {
+            let clamped = pct.min(100);
+            *fan_pct = clamped;
+            tel.fan_pct = clamped;
+            fan::set_percent(clamped);
+            let _ = write!(out, "OK fan={clamped}%\r\n");
+            usb_write_all(usb_dev, serial, out.as_bytes());
+        } else {
+            usb_write_all(usb_dev, serial, b"ERR usage: fan <0-100>\r\n");
+        }
+    } else if cmd == "dumpboot" {
+        dump_bootloader(usb_dev, serial);
+    } else if cmd == "reboot" {
+        usb_write_all(usb_dev, serial, b"Rebooting...\r\n");
+        // Let host finish reading the final packet before resetting.
+        for _ in 0..40 {
+            let _ = usb_dev.poll(&mut [serial]);
+            clock::delay_ms(2);
+        }
+        fan::set_percent(0);
+        clock::system_reset();
+    } else {
+        let _ = write!(out, "ERR unknown command '{cmd}' (try 'help')\r\n");
+        usb_write_all(usb_dev, serial, out.as_bytes());
+    }
+}
+
+/// Streams `0x0000_0000..0x0000_9FFF` (40 KB) as framed 32-byte hex lines with a trailing CRC32.
+fn dump_bootloader(
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+) {
+    usb_write_all(usb_dev, serial, b"BOOT_BEGIN 00000000 0000A000\r\n");
+
+    let mut crc: u32 = 0xFFFF_FFFF;
+    let mut line_buf: String<80> = String::new();
+
+    for offset in (0..BOOTLOADER_LEN).step_by(32) {
+        line_buf.clear();
+        let _ = write!(line_buf, "{offset:04X}:");
+        for i in 0..32 {
+            // SAFETY: `0x0000_0000..0x0000_A000` is valid readable internal flash on HC32F460.
+            let byte = unsafe { regs::read_u8(BOOTLOADER_BASE + offset + i) };
+            crc = crc32_update(crc, byte);
+            let _ = write!(line_buf, "{byte:02X}");
+        }
+        let _ = line_buf.push_str("\r\n");
+        usb_write_all(usb_dev, serial, line_buf.as_bytes());
+    }
+
+    line_buf.clear();
+    let final_crc = !crc;
+    let _ = write!(line_buf, "BOOT_END {final_crc:08X}\r\n");
+    usb_write_all(usb_dev, serial, line_buf.as_bytes());
+}
+
+fn crc32_update(mut crc: u32, byte: u8) -> u32 {
+    crc ^= u32::from(byte);
+    for _ in 0..8 {
+        let mask = (crc & 1).wrapping_neg();
+        crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+    }
+    crc
+}
+
+/// Writes `data` completely to the USB CDC-ACM endpoint while actively polling the USB bus.
+///
+/// Aborts after a bounded retry count if the host disconnects or stops reading so the
+/// main loop never locks up permanently.
+fn usb_write_all(
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+    mut data: &[u8],
+) {
+    let mut retries: u32 = 0;
+    while !data.is_empty() {
+        let _ = usb_dev.poll(&mut [serial]);
+        match serial.write(data) {
+            Ok(0) | Err(UsbError::WouldBlock) => {
+                retries += 1;
+                if retries > 4_000 {
+                    break;
+                }
+                clock::delay_us(250);
+            }
+            Ok(written) => {
+                data = &data[written..];
+                retries = 0;
+            }
+            Err(_) => break,
+        }
     }
 }
 
@@ -131,10 +373,10 @@ fn read_button(port: Port, pin: u8) -> ButtonState {
     }
 }
 
-/// Scans `0x0000A000..0x00012000` backwards to locate the last non-erased (`!= 0xFF`) byte.
+/// Scans `0x0000A000..0x00018000` backwards to locate the last non-erased (`!= 0xFF`) byte.
 fn find_last_written_flash_offset() -> u32 {
-    for off in (0..0x8000usize).rev() {
-        // SAFETY: `0x0000A000..0x00012000` is valid readable internal flash on HC32F460.
+    for off in (0..0xE000usize).rev() {
+        // SAFETY: `0x0000A000..0x00018000` is valid readable internal flash on HC32F460.
         let b = unsafe { regs::read_u8((APP_BASE_ADDR as usize) + off) };
         if b != 0xFF {
             return (off + 1) as u32;

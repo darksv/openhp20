@@ -43,18 +43,24 @@ pub mod cmu {
     pub const PERICKSEL: usize = 0x4005_4010;
     /// System clock divider register (`SCFGR`).
     pub const SCFGR: usize = 0x4005_4020;
+    /// USBFS clock source select register (`UFSCKCFGR`, u8): `0xB0` = UPLLP (48 MHz).
+    pub const UFSCKCFGR: usize = 0x4005_4024;
     /// System clock source register (`CKSWR`, u8): `5` = MPLL.
     pub const CKSWR: usize = 0x4005_4026;
     /// Main PLL control register (`PLLCR`, u8): `0` = ON, `1` = OFF.
     pub const PLLCR: usize = 0x4005_402A;
+    /// USB PLL control register (`UPLLCR`, u8): `0` = ON, `1` = OFF.
+    pub const UPLLCR: usize = 0x4005_402E;
     /// XTAL control register (`XTALCR`, u8): `0` = ON, `1` = OFF.
     pub const XTALCR: usize = 0x4005_4032;
-    /// Oscillator stabilization status (`OSCSTBSR`, u8): bit 3 = XTAL, bit 5 = MPLL.
+    /// Oscillator stabilization status (`OSCSTBSR`, u8): bit 3 = XTAL, bit 5 = MPLL, bit 6 = UPLL.
     pub const OSCSTBSR: usize = 0x4005_403C;
     /// XTAL stabilization wait register (`XTALSTBCR`, u8).
     pub const XTALSTBCR: usize = 0x4005_40A2;
     /// Main PLL configuration register (`PLLCFGR`, u32).
     pub const PLLCFGR: usize = 0x4005_4100;
+    /// USB PLL configuration register (`UPLLCFGR`, u32).
+    pub const UPLLCFGR: usize = 0x4005_4104;
     /// Power/clock write-protection register (`FPRC`, u16): write `0xA50B` to unlock CMU/PWC.
     pub const FPRC: usize = 0x4005_43FE;
     /// High-speed driver register (`PWRC0`, u8).
@@ -141,6 +147,20 @@ pub mod tmra5 {
     pub const BCSTR: usize = BASE + 0x80;
     /// Channel 5 (index 4) PWM control register (`PCONR5`, u16): bit 12 = `OUTEN`.
     pub const PCONR5: usize = BASE + 0x140 + 4 * 4;
+}
+
+/// `USBFS` (`0x400C_0000`) Synopsys DWC2 OTG FS register addresses.
+pub mod usbfs {
+    /// Base address of `M4_USBFS`.
+    pub const BASE: usize = 0x400C_0000;
+    /// VBUS override configuration (`GVBUSCFG`): bit 6 = `VBUSOVEN`, bit 7 = `VBUSVAL`.
+    pub const GVBUSCFG: usize = BASE;
+    /// Core USB configuration (`GUSBCFG`): bit 6 = `PHYSEL`, bit 30 = `FDMOD`.
+    pub const GUSBCFG: usize = BASE + 0x00C;
+    /// Core ID register (`CID`).
+    pub const CID: usize = BASE + 0x03C;
+    /// Device control register (`DCTL`): bit 1 = `SDIS` (soft disconnect).
+    pub const DCTL: usize = BASE + 0x804;
 }
 
 /// Reads an 8-bit MMIO register.

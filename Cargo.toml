@@ -19,6 +19,9 @@ cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 embedded-graphics = "0.8"
 heapless = "0.8"
+synopsys-usb-otg = { version = "0.4", features = ["fs", "cortex-m"] }
+usb-device = "0.3"
+usbd-serial = "0.2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

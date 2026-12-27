@@ -10,3 +10,6 @@ workspace = true
 [dependencies]
 cortex-m.workspace = true
 embedded-graphics.workspace = true
+synopsys-usb-otg.workspace = true
+usb-device.workspace = true
+usbd-serial.workspace = true

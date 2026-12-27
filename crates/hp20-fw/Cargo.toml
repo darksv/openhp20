@@ -11,5 +11,8 @@ workspace = true
 cortex-m.workspace = true
 cortex-m-rt.workspace = true
 embedded-graphics.workspace = true
+heapless.workspace = true
 hp20-core = { path = "../hp20-core" }
 hp20-hal = { path = "../hp20-hal" }
+usb-device.workspace = true
+usbd-serial.workspace = true
