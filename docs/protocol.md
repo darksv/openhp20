@@ -49,7 +49,8 @@ Device -> Host:  [0xDF] [cmd] [seq] [len] [data_0 .. data_{len-1}] [chk]
   ```python
   chk = (-sum(frame_without_chk)) & 0xFF
   ```
-- **Observed error status bytes** (returned as 1-byte payload in `0xDF` response):
+- **Observed status bytes** (returned as 1-byte payload in `0xDF` response):
+  - `0x00`: OK
   - `0x04`: Invalid checksum
   - `0x05`: Invalid frame header (not `0xAF`)
 
@@ -58,11 +59,11 @@ Device -> Host:  [0xDF] [cmd] [seq] [len] [data_0 .. data_{len-1}] [chk]
 | Cmd | Name | Request Payload | Response Payload | Status |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x10` | `GetDevInfo` | empty (0 B) | 21 B `DevInfo` (see below) | **Verified live** |
-| `0x11` | `SetFwInfo` | 13 B `.atk` header | 1 B status (`0x01` = OK) | Inferred from Alientek protocol, pending live flash test |
-| `0x12` | `StartSendFW` | empty (0 B) | 1 B status (`0x01` = OK) | Inferred from Alientek protocol, pending live flash test |
-| `0x13` | `SendData` | up to 56 B encrypted `.atk` chunk (`seq` = frame index mod 256) | 1 B status (`0x01` = OK) | Inferred from Alientek protocol, pending live flash test |
-| `0x14` | `SendDataEnd` | empty (0 B) | 1 B status (`0x01` = OK) | Inferred from Alientek protocol, pending live flash test |
-| `0x15` | `StartApp` | empty (0 B) | none / status | Inferred from Alientek protocol, pending live flash test |
+| `0x11` | `SetFwInfo` | 13 B `.atk` header | 1 B status (`0x00` = OK) | **Verified live** |
+| `0x12` | `StartSendFW` | empty (0 B) | 1 B status (`0x00` = OK) | **Verified live** |
+| `0x13` | `SendData` | up to 56 B encrypted `.atk` chunk (`seq` = frame index mod 256) | 1 B status (`0x00` = OK) | **Verified live** (~41.8 KB/s) |
+| `0x14` | `SendDataEnd` | empty (0 B) | 1 B status (`0x00` = OK) | **Verified live** |
+| `0x15` | `StartApp` | empty (0 B) | none (reboots into app) | **Verified live** |
 
 ### `GetDevInfo` (`0x10`) Response Payload (21 bytes, Verified Live)
 

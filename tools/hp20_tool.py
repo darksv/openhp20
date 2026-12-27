@@ -335,7 +335,7 @@ def cmd_flash(args: argparse.Namespace) -> int:
             if res is None:
                 raise RuntimeError(f"{label}: no response")
             cmd, seq, data = res
-            if not data or data[0] != 1:
+            if not data or data[0] != 0:
                 raise RuntimeError(f"{label} failed: cmd=0x{cmd:02X} seq={seq} data={data.hex(' ')}")
 
         # 1. SetFwInfo (13-byte header)

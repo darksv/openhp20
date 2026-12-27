@@ -4,7 +4,8 @@ All information below was directly verified by static reverse engineering of the
 
 ## 1. MCU & Memory Map
 
-- **MCU:** HDSC **HC32F460** (ARM Cortex-M4F, up to 200 MHz, 512 KB Flash, 192 KB SRAM)
+- **MCU:** HDSC **HC32F460** (ARM Cortex-M4F, 200 MHz, 512 KB Flash, 192 KB SRAM)
+- **Clock Tree (`FUN_0000AFE4`):** 8 MHz external XTAL → PLL (`M=1, N=50, P=Q=R=2`, VCO = 400 MHz) → `SYSCLK = HCLK = PCLK0 = 200 MHz`, `EXCLK = PCLK1 = PCLK4 = 100 MHz`, `PCLK2 = PCLK3 = 50 MHz` (Flash 5 wait states).
 - **SDK used by stock firmware:** Official HDSC `hc32_ll_driver` (bare-metal superloop + timer interrupts, LVGL for UI)
 
 | Flash Region | Address Range | Size | Purpose |

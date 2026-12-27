@@ -38,5 +38,5 @@ python3 tools/hp20_tool.py unpack "firmware upgrade/hp20_app_V1.8.atk" /tmp/hp20
 - [x] `.atk` container format & XOR / CRC16-MODBUS verified across V1.6, V1.7, V1.8
 - [x] Live WinUSB bootloader (`2e88:4ef3`) `GetDevInfo` verified on hardware
 - [x] Complete hardware peripheral, pinout, LCD init, and calibration map extracted from V1.8
-- [ ] Verify end-to-end WinUSB flashing cycle with stock V1.8
+- [x] Verify end-to-end WinUSB flashing cycle with stock V1.8 (10.3 s at 41.8 KB/s)
 - [ ] Design ergonomic 2-button UX & implement clean-room firmware
