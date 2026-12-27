@@ -39,7 +39,7 @@ HC32F460 port numbering in `GPIO_Init` / `GPIO_SetFunc`: `0=PA`, `1=PB`, `2=PC`,
 | **Button Right (`R`)** | `PH2` | GPIO Input, Pull-Up | Active-LOW | Verified live (also hardware bootloader entry key) |
 | **Heater PWM** | `PB8` | `M4_TMRA4 CH3` (`func 4`) | PWM, **Active-LOW** | `0x4001_5C00`, period `0x681` (~60 kHz); `HIGH` / `CMPAR3=0x681` = OFF, `0` = 100%; verified OFF live |
 | **Heater Enable** | `PA6` | GPIO Output | **Active-LOW** | `HIGH` (`POSR`) = OFF, `LOW` (`PORR`) = ON; verified OFF live |
-| **Heater Test / Aux** | `PC15` | GPIO Output | Output | Pulsed during stock boot open/short check (`FUN_00019724`); `HIGH` in `ctrl_task_init` |
+| **Heater Stage Enable** | `PC15` | GPIO Output | **Active-HIGH** | `LOW` = OFF, `HIGH` = ON (stock V1.8 binary). `LOW` in GPIO init (`FUN_00025C78`) and after the open/short check, `HIGH` during the check and from the end of control init (`0x1B398`) onward. Electrical role not yet measured |
 | **Fan Rail Enable** | `PA9` | GPIO Output | **Active-HIGH** | Driven `HIGH` at boot (`FUN_00025C78`); required for cooling fan power (verified live on 5 V USB) |
 | **Fan PWM** | `PA5` | `M4_TMRA3 CH6` (`func 5`) | PWM, **Active-LOW** | `0x4001_5800`, period `0x90AD`; `cmp = (100 - pct) * 0x90AC / 100`, verified live |
 | **Buzzer PWM** | `PA15` | `M4_TMRA2 CH1` (`func 4`) | PWM | `0x4001_5400`, resonant period `0x90AD` (~2.7 kHz), requires releasing JTAG `TDI`, verified live |
@@ -139,8 +139,8 @@ Piecewise linear interpolation from `CH0` mV to °C, plus Cold-Junction Compensa
 | Bit | Mask | Fault Name | Trigger Condition (Stock V1.8) |
 | ---: | :--- | :--- | :--- |
 | 0 | `0x01` | Heating Timeout | Heating timer expired |
-| 1 | `0x02` | Heater Short Circuit | Boot check (`FUN_00019724`): `PA6=1, PC15=0`, PWM duty 150/1000, `ADC CH2 > 1020` |
-| 2 | `0x04` | Heater Open Circuit | Boot check (`FUN_00019724`): `ADC CH2 < 200` |
+| 1 | `0x02` | Heater Short Circuit | Boot check (`FUN_00019724`): `PC15=1, PA6=0` (stage ON), PWM duty 150/1000, any of up to 500 `ADC CH2` reads `> 1020` |
+| 2 | `0x04` | Heater Open Circuit | Same check, next single read: `ADC CH2 < 200`; then `PC15=0, PA6=1` |
 | 3 | `0x08` | Fan Error | `fan_20ms_ctrl_task`: after ~3 s startup, `ADC CH4 < 111 mV` (`0x6F`) |
 | 4 | `0x10` | NTC Error | `ntc_raw < 0x103` (259) or `ntc_raw > 0xF07` (3847) |
 | 5 | `0x20` | Undervoltage | `vin_mv <= min_voltage_mv` |

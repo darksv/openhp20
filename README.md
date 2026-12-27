@@ -2,7 +2,7 @@
 
 Clean-room, open-source **Rust (`no_std`)** firmware, hardware documentation, and Linux flashing tools for the **Alientek HP20** 200 W USB-C PD / DC hot plate (`HDSC HC32F460`).
 
-> **Safety Warning:** The HP20 is a 200 W heating device capable of reaching 350 °C. The heater stage (`PA6` enable and `PB8` PWM, both **active-LOW**) is locked `HIGH` (OFF) at reset, inside the panic handler, and by default in [`Heater::new_safe_off()`](crates/hp20-hal/src/heater.rs). The stock factory bootloader (`0x0000_0000–0x0000_9FFF`) is **never overwritten**, allowing recovery to stock firmware at any time by holding **R** while connecting USB-C.
+> **Safety Warning:** The HP20 is a 200 W heating device capable of reaching 350 °C. The heater stage (`PA6` enable and `PB8` PWM, both **active-LOW**, plus `PC15` enable, **active-HIGH**) is driven to its OFF levels (`PA6`/`PB8` `HIGH`, `PC15` `LOW`) at startup, inside the panic handler, and by default in [`Heater::new_safe_off()`](crates/hp20-hal/src/heater.rs). The stock factory bootloader (`0x0000_0000–0x0000_9FFF`) is **never overwritten**, allowing recovery to stock firmware at any time by holding **R** while connecting USB-C.
 
 ## Repository Structure
 
@@ -77,7 +77,7 @@ Connect with any serial terminal (e.g., `picocom /dev/openhp20` or `screen /dev/
 | `beep [hz] [ms] [q\|m\|l]` | Play piezo buzzer tone (`PA15`, default `2700 Hz`, `80 ms`, `Medium`) |
 | `flashtest` | Verify NV flash bounds guard + Sector 62 (`0x0007_C000`) erase/program/readback cycle |
 | `wdt` | Verify 2.68 s hardware watchdog countdown and reload |
-| `heater` | Report disarmed heater state and live physical levels of `PA6` & `PB8` |
+| `heater` | Report disarmed heater state and live physical levels of `PA6`, `PB8` & `PC15` |
 | `dumpboot` | Stream 40 KB factory bootloader (`0x0000_0000..0x0000_9FFF`) as hex + CRC32 |
 | `boot` / `reboot` | Enter WinUSB bootloader (`0xA5A5_A5A5` mailbox) or trigger MCU reset |
 
@@ -93,7 +93,7 @@ Connect with any serial terminal (e.g., `picocom /dev/openhp20` or `screen /dev/
 - [x] 1 kHz `SysTick` debounced buttons (`PC13` `L`, `PH2` `R`) with click latches and hold timers
 - [x] 5-channel `ADC1` sensors (thermocouple + CJC NTC + `Vin` + heater current + fan sense) & `I2C3` `CH224Q` USB-PD
 - [x] Cooling fan (`PA5` PWM + `PA9` rail enable), WS2812B RGB LED (`PA8`), and piezo buzzer (`PA15`)
-- [x] Bounds-checked `EFM` NV flash (`0x0007_A000..0x0007_E000`), 2.68 s hardware watchdog (`M4_WDT`), and disarmed `Heater` driver (`PA6`/`PB8`)
+- [x] Bounds-checked `EFM` NV flash (`0x0007_A000..0x0007_E000`), 2.68 s hardware watchdog (`M4_WDT`), and disarmed `Heater` driver (`PA6`/`PB8`/`PC15`, OFF state only)
 
 ### Next — OpenHP20 v1.0
 - [ ] Piecewise-linear `T(t)` reflow profile engine (`SAC305`, `Sn63/Pb37`, `Sn42/Bi58`, custom slots)
