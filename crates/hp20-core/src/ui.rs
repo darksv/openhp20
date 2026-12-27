@@ -3,7 +3,7 @@
 use core::fmt::Write;
 use embedded_graphics::{
     mono_font::{
-        MonoTextStyle,
+        MonoTextStyle, MonoTextStyleBuilder,
         ascii::{FONT_6X10, FONT_9X18_BOLD, FONT_10X20},
     },
     pixelcolor::Rgb565,
@@ -258,21 +258,24 @@ fn draw_card_values<D>(
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    Rectangle::new(Point::new(x + 2, y + 15), Size::new(144, 35))
-        .into_styled(PrimitiveStyle::with_fill(CARD_BG))
-        .draw(display)?;
-    Text::new(
-        main_text,
-        Point::new(x + 6, y + 31),
-        MonoTextStyle::new(&FONT_9X18_BOLD, main_color),
-    )
-    .draw(display)?;
-    Text::new(
-        sub_text,
-        Point::new(x + 6, y + 46),
-        MonoTextStyle::new(&FONT_6X10, TEXT_DIM),
-    )
-    .draw(display)?;
+    let mut main_padded: String<16> = String::new();
+    let _ = write!(main_padded, "{main_text:<15}");
+    let mut sub_padded: String<24> = String::new();
+    let _ = write!(sub_padded, "{sub_text:<23}");
+
+    let main_style = MonoTextStyleBuilder::new()
+        .font(&FONT_9X18_BOLD)
+        .text_color(main_color)
+        .background_color(CARD_BG)
+        .build();
+    let sub_style = MonoTextStyleBuilder::new()
+        .font(&FONT_6X10)
+        .text_color(TEXT_DIM)
+        .background_color(CARD_BG)
+        .build();
+
+    Text::new(&main_padded, Point::new(x + 6, y + 31), main_style).draw(display)?;
+    Text::new(&sub_padded, Point::new(x + 6, y + 46), sub_style).draw(display)?;
     Ok(())
 }
 
@@ -285,9 +288,6 @@ fn draw_diag_footer<D>(
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    Rectangle::new(Point::new(0, 150), Size::new(DISPLAY_WIDTH, 22))
-        .into_styled(PrimitiveStyle::with_fill(BG))
-        .draw(display)?;
     let l_color = if btn_l == ButtonState::Pressed {
         ACCENT
     } else {
@@ -298,28 +298,28 @@ where
     } else {
         TEXT_DIM
     };
-    Text::new(
-        "[L] Fan-",
-        Point::new(10, 164),
-        MonoTextStyle::new(&FONT_6X10, l_color),
-    )
-    .draw(display)?;
+    let l_style = MonoTextStyleBuilder::new()
+        .font(&FONT_6X10)
+        .text_color(l_color)
+        .background_color(BG)
+        .build();
+    let mid_style = MonoTextStyleBuilder::new()
+        .font(&FONT_6X10)
+        .text_color(TEXT_DIM)
+        .background_color(BG)
+        .build();
+    let r_style = MonoTextStyleBuilder::new()
+        .font(&FONT_6X10)
+        .text_color(r_color)
+        .background_color(BG)
+        .build();
+
+    Text::new("[L] Fan-", Point::new(10, 164), l_style).draw(display)?;
     let mut mid: String<20> = String::new();
-    let _ = write!(mid, "FL:0x{flash_last_written:04X}");
-    Text::with_alignment(
-        &mid,
-        Point::new(160, 164),
-        MonoTextStyle::new(&FONT_6X10, TEXT_DIM),
-        Alignment::Center,
-    )
-    .draw(display)?;
-    Text::with_alignment(
-        "[R] Fan+",
-        Point::new(310, 164),
-        MonoTextStyle::new(&FONT_6X10, r_color),
-        Alignment::Right,
-    )
-    .draw(display)?;
+    let _ = write!(mid, "USB:OK FL:0x{flash_last_written:04X}");
+    Text::with_alignment(&mid, Point::new(160, 164), mid_style, Alignment::Center).draw(display)?;
+    Text::with_alignment("[R] Fan+", Point::new(310, 164), r_style, Alignment::Right)
+        .draw(display)?;
     Ok(())
 }
 

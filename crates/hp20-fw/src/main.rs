@@ -103,6 +103,7 @@ fn main() -> ! {
 
     let mut cmd_buf: String<64> = String::new();
     let mut last_tel = sample_telemetry(&mut adc, pd_info, fan_pct);
+    let mut prev_diag: Option<DiagState> = None;
 
     loop {
         // Poll USB frequently so enumeration and bulk transfers stay responsive.
@@ -151,24 +152,25 @@ fn main() -> ! {
 
             last_tel = sample_telemetry(&mut adc, pd_info, fan_pct);
 
-            let _ = ui::draw_diag_dynamic(
-                &mut display,
-                DiagState {
-                    plate_deci_c: last_tel.plate_deci_c,
-                    tc_mv: last_tel.tc_mv,
-                    ntc_deci_c: last_tel.ntc_deci_c,
-                    ntc_raw: last_tel.ntc_raw,
-                    vin_mv: last_tel.vin_mv,
-                    curr_raw: last_tel.curr_raw,
-                    fan_sense_mv: last_tel.fan_sense_mv,
-                    pd_max_ma: last_tel.pd_max_ma,
-                    pd_status: last_tel.pd_status,
-                    fan_pct,
-                    btn_l,
-                    btn_r,
-                    flash_last_written,
-                },
-            );
+            let diag = DiagState {
+                plate_deci_c: last_tel.plate_deci_c,
+                tc_mv: last_tel.tc_mv,
+                ntc_deci_c: last_tel.ntc_deci_c,
+                ntc_raw: last_tel.ntc_raw,
+                vin_mv: last_tel.vin_mv,
+                curr_raw: last_tel.curr_raw,
+                fan_sense_mv: last_tel.fan_sense_mv,
+                pd_max_ma: last_tel.pd_max_ma,
+                pd_status: last_tel.pd_status,
+                fan_pct,
+                btn_l,
+                btn_r,
+                flash_last_written,
+            };
+            if prev_diag != Some(diag) {
+                let _ = ui::draw_diag_dynamic(&mut display, diag);
+                prev_diag = Some(diag);
+            }
         }
 
         clock::delay_us(500);
