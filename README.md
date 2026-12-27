@@ -13,6 +13,7 @@ crates/
                # USBFS CDC-ACM, Fan, RGB, Buzzer, Buttons, EFM NV Flash, WDT, Heater)
   hp20-fw/     # Firmware binaries (hp20-fw diagnostic/main app, usb_console recovery dumper)
 docs/
+  design-v1.md # OpenHP20 v1.0 unified thermal, safety, NV flash, BT & 2-button UX spec
   hardware.md  # Verified HC32F460 pinout, LCD init, ADC calibration, silicon quirks & safety map
   protocol.md  # Verified .atk format, WinUSB bootloader internals & USB CDC-ACM console protocol
 tools/
