@@ -20,7 +20,7 @@ build:
 	cargo build -p hp20-fw --release --target $(TARGET)
 	mkdir -p build
 	llvm-objcopy -O binary $(ELF) $(BIN)
-	python3 tools/hp20_tool.py pack $(BIN) $(ATK) --hw-ver 10 --app-ver 99
+	python3 tools/hp20_tool.py pack $(BIN) $(ATK) --hw-ver 10 --app-ver 19
 	python3 tools/hp20_tool.py inspect $(ATK)
 
 clean:

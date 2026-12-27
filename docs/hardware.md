@@ -27,8 +27,8 @@ HC32F460 port numbering in `GPIO_Init` / `GPIO_SetFunc`: `0=PA`, `1=PB`, `2=PC`,
 | **LCD DC** | `PB7` | GPIO Output | `LOW` = Cmd, `HIGH` = Data | Toggled via `PORTB POSR/PORR` bit 7 |
 | **LCD CS** | `PB9` | GPIO Output | Active-LOW | Pulled LOW during SPI writes & DMA flush |
 | **LCD Backlight** | `PB3` | `TMRA_5 CH4` (`func 5`) | PWM | `0x40016400`, period `0x90AD` (37037) |
-| **Button 0 (L/R)** | `PH2` | GPIO Input, Pull-Up (`0x40`) | Active-LOW | Exact L vs R mapping TBD on live bring-up |
-| **Button 1 (L/R)** | `PC13` | GPIO Input, Pull-Up (`0x40`) | Active-LOW | Exact L vs R mapping TBD on live bring-up |
+| **Button Left (`L`)** | `PC13` | GPIO Input, Pull-Up (`0x40`) | Active-LOW | Verified live on hardware |
+| **Button Right (`R`)** | `PH2` | GPIO Input, Pull-Up (`0x40`) | Active-LOW | Verified live on hardware (also bootloader entry key) |
 | **Heater PWM** | `PB8` | `TMRA_3 CH3` (`func 4`) | PWM, Active-LOW | `0x40015C00`, period `0x681` (1665); `0x680` / HIGH = OFF, `0` = 100% |
 | **Heater Enable** | `PA6` | GPIO Output | **Active-LOW** | `POSR` (`HIGH`) = OFF (`stop heating`), `PORR` (`LOW`) = ON (`Start heating`) |
 | **Heater Test / Aux** | `PC15` | GPIO Output | Output | `POSR` (`HIGH`) during boot short/open check & in `ctrl_task_init`, `PORR` (`LOW`) normal |

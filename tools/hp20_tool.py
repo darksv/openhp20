@@ -260,12 +260,17 @@ def cmd_pack(args: argparse.Namespace) -> int:
     if len(plain) < 64:
         print("Error: input binary too small", file=sys.stderr)
         return 1
-    if not args.no_footer and FOOTER_MAGIC not in plain[-16:]:
-        pad = (-len(plain)) & 3
-        plain = plain + (b"\x00" * pad) + FOOTER_MAGIC
+    # Ensure 4-byte alignment, non-multiple of chunk_size (matching stock V1.6-V1.8),
+    # and place 0xA1B2C3D4 at the very end of the payload.
     pad = (-len(plain)) & 3
     if pad:
         plain = plain + (b"\x00" * pad)
+    if not args.no_footer and FOOTER_MAGIC not in plain[-16:]:
+        if (len(plain) + len(FOOTER_MAGIC)) % DEFAULT_CHUNK_SIZE == 0:
+            plain = plain + b"\x00\x00\x00\x00"
+        plain = plain + FOOTER_MAGIC
+    elif len(plain) % DEFAULT_CHUNK_SIZE == 0:
+        plain = plain + b"\x00\x00\x00\x00"
     crc = crc16_modbus(plain)
     hdr = AtkHeader(
         dev_type=HP20_DEV_TYPE,
