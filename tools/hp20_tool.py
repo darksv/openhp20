@@ -338,15 +338,17 @@ def cmd_flash(args: argparse.Namespace) -> int:
         return 1
 
     chunk_size = hdr.chunk_size or DEFAULT_CHUNK_SIZE
-    if args.device is None and find_hp20_usb_path() is None and args.tty:
-        if os.path.exists(args.tty):
-            print(f"Bootloader not present; sending 'boot' over {args.tty}...")
+    if args.device is None and find_hp20_usb_path() is None:
+        tty_candidates = [args.tty] if args.tty else ["/dev/openhp20", "/dev/ttyACM0"]
+        tty_path = next((p for p in tty_candidates if os.path.exists(p)), None)
+        if tty_path is not None:
+            print(f"Bootloader not present; sending 'boot' over {tty_path}...")
             try:
-                fd = os.open(args.tty, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                fd = os.open(tty_path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
                 os.write(fd, b"boot\n")
                 os.close(fd)
             except OSError as exc:
-                print(f"Warning: could not trigger {args.tty}: {exc}", file=sys.stderr)
+                print(f"Warning: could not trigger {tty_path}: {exc}", file=sys.stderr)
             for _ in range(50):
                 if find_hp20_usb_path() is not None:
                     time.sleep(0.2)
@@ -463,7 +465,7 @@ def main() -> int:
     p_flash = sub.add_parser("flash", help="Flash a verified .atk image to HP20 bootloader")
     p_flash.add_argument("file")
     p_flash.add_argument("-d", "--device", help="Explicit /dev/bus/usb/BBB/DDD path")
-    p_flash.add_argument("--tty", default="/dev/ttyACM0", help="OpenHP20 CDC-ACM port to send 'boot' if bootloader not active")
+    p_flash.add_argument("--tty", default=None, help="OpenHP20 CDC-ACM port (default: auto /dev/openhp20 or /dev/ttyACM0)")
     p_flash.add_argument("--no-reboot", action="store_true", help="Do not send StartApp after flashing")
     p_flash.add_argument("--force-start", action="store_true", help="Send StartApp even if SendDataEnd reports non-zero")
     p_flash.add_argument("-v", "--verbose", action="store_true")
