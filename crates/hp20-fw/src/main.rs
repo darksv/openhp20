@@ -19,7 +19,8 @@ use hp20_hal::{
     backlight, buttons, ch224q, clock,
     display::Gc9307Display,
     fan::{self, AuxRail},
-    gpio, regs,
+    gpio::{self, Level, PCR_OUT_ENABLE, Port},
+    regs,
     rgb::{self, Rgb},
     usb::{self, Hp20UsbBus},
 };
@@ -311,18 +312,8 @@ fn handle_command(
         } else {
             usb_write_all(usb_dev, serial, b"ERR usage: fan <0-100>\r\n");
         }
-    } else if let Some(arg) = cmd.strip_prefix("pa9 ") {
-        match arg.trim() {
-            "0" => {
-                fan::set_aux_rail(AuxRail::Disabled);
-                usb_write_all(usb_dev, serial, b"OK pa9=0\r\n");
-            }
-            "1" => {
-                fan::set_aux_rail(AuxRail::Enabled);
-                usb_write_all(usb_dev, serial, b"OK pa9=1\r\n");
-            }
-            _ => usb_write_all(usb_dev, serial, b"ERR usage: pa9 <0|1>\r\n"),
-        }
+    } else if handle_debug_cmd(cmd, usb_dev, serial) {
+        // Handled by hardware diagnostic subcommand.
     } else if let Some(arg) = cmd.strip_prefix("rgb ") {
         let mut parts = arg.split_whitespace();
         let parsed = (
@@ -361,6 +352,91 @@ fn handle_command(
         let _ = write!(out, "ERR unknown command '{cmd}' (try 'help')\r\n");
         usb_write_all(usb_dev, serial, out.as_bytes());
     }
+}
+
+/// Handles low-level GPIO/timer diagnostic subcommands (`pa9`, `pa5`, `tmra`).
+fn handle_debug_cmd(
+    cmd: &str,
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+) -> bool {
+    if let Some(arg) = cmd.strip_prefix("pc15 ") {
+        match arg.trim() {
+            "0" => {
+                gpio::set_func(Port::C, 15, 0);
+                gpio::write_pin(Port::C, 15, Level::Low);
+                gpio::configure_pin(Port::C, 15, PCR_OUT_ENABLE);
+                usb_write_all(usb_dev, serial, b"OK pc15=0\r\n");
+            }
+            "1" => {
+                gpio::set_func(Port::C, 15, 0);
+                gpio::write_pin(Port::C, 15, Level::High);
+                gpio::configure_pin(Port::C, 15, PCR_OUT_ENABLE);
+                usb_write_all(usb_dev, serial, b"OK pc15=1\r\n");
+            }
+            _ => usb_write_all(usb_dev, serial, b"ERR usage: pc15 <0|1>\r\n"),
+        }
+        return true;
+    }
+    if let Some(arg) = cmd.strip_prefix("pa9 ") {
+        match arg.trim() {
+            "0" => {
+                fan::set_aux_rail(AuxRail::Disabled);
+                usb_write_all(usb_dev, serial, b"OK pa9=0\r\n");
+            }
+            "1" => {
+                fan::set_aux_rail(AuxRail::Enabled);
+                usb_write_all(usb_dev, serial, b"OK pa9=1\r\n");
+            }
+            _ => usb_write_all(usb_dev, serial, b"ERR usage: pa9 <0|1>\r\n"),
+        }
+        return true;
+    }
+    if let Some(arg) = cmd.strip_prefix("pa5 ") {
+        match arg.trim() {
+            "0" => {
+                gpio::set_func(Port::A, 5, 0);
+                gpio::write_pin(Port::A, 5, Level::Low);
+                gpio::configure_pin(Port::A, 5, PCR_OUT_ENABLE);
+                usb_write_all(usb_dev, serial, b"OK pa5=GPIO_LOW\r\n");
+            }
+            "1" => {
+                gpio::set_func(Port::A, 5, 0);
+                gpio::write_pin(Port::A, 5, Level::High);
+                gpio::configure_pin(Port::A, 5, PCR_OUT_ENABLE);
+                usb_write_all(usb_dev, serial, b"OK pa5=GPIO_HIGH\r\n");
+            }
+            "pwm" => {
+                fan::init();
+                usb_write_all(usb_dev, serial, b"OK pa5=PWM\r\n");
+            }
+            _ => usb_write_all(usb_dev, serial, b"ERR usage: pa5 <0|1|pwm>\r\n"),
+        }
+        return true;
+    }
+    if cmd == "tmra" {
+        let mut out: String<128> = String::new();
+        // SAFETY: Read-only diagnostic dump of TMRA3 (0x4001_5800) and PA5 pin config.
+        let (cnt, per, cmp, bcs, pco, pcr, pfsr, fcg2) = unsafe {
+            (
+                regs::read_u16(0x4001_5800),
+                regs::read_u16(0x4001_5804),
+                regs::read_u16(0x4001_5854),
+                regs::read_u16(0x4001_5880),
+                regs::read_u16(0x4001_5954),
+                regs::read_u16(0x4005_3C00 + 5 * 4),
+                regs::read_u16(0x4005_3C00 + 5 * 4 + 2),
+                regs::read_u32(0x4004_8008),
+            )
+        };
+        let _ = write!(
+            out,
+            "cnt={cnt:04X} per={per:04X} cmp={cmp:04X} bcs={bcs:04X} pco={pco:04X} pcr={pcr:04X} pfsr={pfsr:04X} fcg2={fcg2:08X}\r\n"
+        );
+        usb_write_all(usb_dev, serial, out.as_bytes());
+        return true;
+    }
+    false
 }
 
 /// Streams `0x0000_0000..0x0000_9FFF` (40 KB) as framed 32-byte hex lines with a trailing CRC32.

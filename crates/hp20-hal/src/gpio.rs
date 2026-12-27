@@ -36,7 +36,9 @@ pub const PCR_OPEN_DRAIN: u16 = 0x0004;
 /// Analog input mode (`PIN_ATTR_ANALOG`, disconnects digital input buffer).
 pub const PCR_ANALOG: u16 = 0x8000;
 
-const PCR_WRITABLE_MASK: u16 = 0xD277;
+/// Writable config bits in `PCR`, explicitly excluding bit 0 (`POUT`) so
+/// [`configure_pin`] never clobbers a pin's pre-latched output level.
+const PCR_WRITABLE_MASK: u16 = 0xD276;
 
 /// Immediately locks heater, fan, and buzzer outputs to their safe OFF states.
 ///
@@ -71,6 +73,12 @@ pub fn force_heater_safe_off() {
     configure_pin(Port::B, 8, PCR_OUT_ENABLE);
     configure_pin(Port::A, 5, PCR_OUT_ENABLE);
     configure_pin(Port::A, 15, PCR_OUT_ENABLE);
+
+    // Re-assert HIGH levels after enabling drivers as defense-in-depth.
+    write_pin(Port::A, 6, Level::High);
+    write_pin(Port::B, 8, Level::High);
+    write_pin(Port::A, 5, Level::High);
+    write_pin(Port::A, 15, Level::High);
 }
 
 /// Configures a single pin's `PCR` register (masked to writable bits `0xD277`).

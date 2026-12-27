@@ -32,7 +32,8 @@ HC32F460 port numbering in `GPIO_Init` / `GPIO_SetFunc`: `0=PA`, `1=PB`, `2=PC`,
 | **Heater PWM** | `PB8` | `TMRA_3 CH3` (`func 4`) | PWM, Active-LOW | `0x40015C00`, period `0x681` (1665); `0x680` / HIGH = OFF, `0` = 100% |
 | **Heater Enable** | `PA6` | GPIO Output | **Active-LOW** | `POSR` (`HIGH`) = OFF (`stop heating`), `PORR` (`LOW`) = ON (`Start heating`) |
 | **Heater Test / Aux** | `PC15` | GPIO Output | Output | `POSR` (`HIGH`) during boot short/open check & in `ctrl_task_init`, `PORR` (`LOW`) normal |
-| **Aux Outputs** | `PA9`, `PA11`, `PA12` | GPIO Output | Output | `PA11`/`PA12` set HIGH, `PA9` set LOW at init (`FUN_00025C78`) |
+| **Fan Rail Enable** | `PA9` | GPIO Output | **Active-HIGH** | Driven `HIGH` (`POSRA`) at boot (`FUN_00025C78`); required for cooling fan power (verified live on 5 V USB) |
+| **USB D- / D+** | `PA11`, `PA12` | Analog + `Func_UsbF` (`10`) | USBFS PHY | Stock `V1.8` drives LOW; OpenHP20 uses for native CDC-ACM (`/dev/openhp20`) |
 | **Fan PWM** | `PA5` | `TMRA_2 CH6` (`func 5`) | PWM, Active-LOW | `0x40015800`, period `0x90AD`; `cmp = (100 - pct) * 0x90AC / 100` |
 | **Buzzer PWM** | `PA15` | `TMRA_1 CH1` (`func 4`) | PWM | `0x40015400`, period `0x90AD`; `0x90AC` = silent |
 | **RGB LED (WS2812)** | `PA8` | `TMR6_1` (`func 3`) + `TMR6_2` | Hardware Timer PWM | `0x40018000` / `0x40018400` + AOS |

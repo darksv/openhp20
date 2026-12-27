@@ -5,12 +5,13 @@
 
 use crate::gpio::{self, Level, PCR_HIGH_DRIVE, PCR_OUT_ENABLE, Port};
 
-/// Cycle counts at 200 MHz (5 ns/cycle) for WS2812B 800 kHz timing.
-/// - Bit 0: ~350 ns HIGH (70 cyc), ~850 ns LOW (170 cyc)
-/// - Bit 1: ~750 ns HIGH (150 cyc), ~450 ns LOW (90 cyc)
-const T0H_CYCLES: u32 = 65;
-const T0L_CYCLES: u32 = 165;
-const T1H_CYCLES: u32 = 145;
+/// Cycle counts at 200 MHz (5 ns/cycle) for WS2812B 800 kHz timing, accounting
+/// for ~15-20 cycles of `write_pin` GPIO overhead per edge.
+/// - Bit 0: ~280 ns HIGH, ~920 ns LOW
+/// - Bit 1: ~750 ns HIGH, ~450 ns LOW
+const T0H_CYCLES: u32 = 30;
+const T0L_CYCLES: u32 = 175;
+const T1H_CYCLES: u32 = 130;
 const T1L_CYCLES: u32 = 85;
 /// Reset latch pulse (> 50 us LOW = 10,000+ cycles at 200 MHz).
 const RESET_CYCLES: u32 = 16_000;
