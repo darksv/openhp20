@@ -1,10 +1,15 @@
-//! Heater MOSFET gate & PWM hardware driver (`PA6` enable + `PB8` `M4_TMRA4` CH3).
+//! Heater MOSFET gate & PWM hardware driver (`PA6` + `PC15` enables, `PB8` `M4_TMRA4` CH3).
 //!
 //! Both `PA6` (enable) and `PB8` (PWM) are **active-LOW**:
-//! - `PA6 = HIGH` disables the heater power stage regardless of PWM.
+//! - `PA6 = HIGH` is the stock OFF level (independence from PWM not yet measured).
 //! - `PB8` stays static GPIO `HIGH` while disarmed or at `0%` power; when armed
 //!   and active, `M4_TMRA4` CH3 (`func 4`) drives PWM (`CMPAR3 = 0x680` -> ~0%,
 //!   `0` -> 100%).
+//!
+//! `PC15` is a third, **active-HIGH** enable (`LOW` = OFF), verified in stock V1.8
+//! (`FUN_00019724`, `FUN_00025C78`). Every OFF path drives it `LOW`. Nothing in this
+//! driver raises it yet, so the plate is not expected to heat even when armed until
+//! the pin's role has been measured on real hardware.
 //!
 //! The driver starts strictly disarmed (`OFF`), refuses to apply non-zero power
 //! until explicitly armed via [`Heater::arm`], and automatically disarms on [`Drop`].
@@ -21,7 +26,7 @@ const PERIOD: u16 = 0x681;
 /// Compare value for 0% duty (output stays HIGH = heater OFF).
 const MAX_CMP: u32 = 0x680;
 
-/// Hardware handle for the HP20 200 W heater stage (`PA6` + `PB8`).
+/// Hardware handle for the HP20 200 W heater stage (`PA6` + `PB8` + `PC15`).
 #[derive(Debug)]
 pub struct Heater {
     armed: bool,
@@ -29,8 +34,8 @@ pub struct Heater {
 }
 
 impl Heater {
-    /// Initializes `PA6` and `PB8` as static `HIGH` (OFF) and prepares `TMRA_4`
-    /// CH3 at `0%` duty, starting strictly disarmed.
+    /// Initializes `PA6` and `PB8` as static `HIGH` and `PC15` as static `LOW` (all OFF),
+    /// and prepares `TMRA_4` CH3 at `0%` duty, starting strictly disarmed.
     #[must_use]
     pub fn new_safe_off() -> Self {
         force_pins_static_off();
@@ -63,7 +68,7 @@ impl Heater {
         self.armed = true;
     }
 
-    /// Immediately disarms the heater, forcing `PA6 = HIGH`, `PB8 = HIGH`, and PWM duty to `0%`.
+    /// Immediately disarms the heater, forcing `PA6 = HIGH`, `PB8 = HIGH`, `PC15 = LOW`, and PWM duty to `0%`.
     pub fn disarm(&mut self) {
         self.armed = false;
         self.power_permille = 0;
@@ -76,7 +81,7 @@ impl Heater {
 
     /// Sets heater duty in permille (`0..=1000`, where `1000` = 100%).
     ///
-    /// If disarmed or `permille == 0`, both `PA6` and `PB8` remain strictly `HIGH` (OFF).
+    /// If disarmed or `permille == 0`, `PA6` and `PB8` stay `HIGH` and `PC15` stays `LOW` (OFF).
     pub fn set_power_permille(&mut self, permille: u16) {
         if !self.armed || permille == 0 {
             self.power_permille = 0;
@@ -111,12 +116,16 @@ impl Heater {
         self.power_permille
     }
 
-    /// Reads the live physical logic levels of `PA6` (enable) and `PB8` (PWM).
+    /// Reads the live physical logic levels of `(PA6, PB8, PC15)`.
     ///
-    /// Both pins read [`Level::High`] when the heater stage is safely OFF.
+    /// The OFF state reads `(High, High, Low)`.
     #[must_use]
-    pub fn pin_levels(&self) -> (Level, Level) {
-        (gpio::read_pin(Port::A, 6), gpio::read_pin(Port::B, 8))
+    pub fn pin_levels(&self) -> (Level, Level, Level) {
+        (
+            gpio::read_pin(Port::A, 6),
+            gpio::read_pin(Port::B, 8),
+            gpio::read_pin(Port::C, 15),
+        )
     }
 }
 
@@ -129,10 +138,14 @@ impl Drop for Heater {
 fn force_pins_static_off() {
     gpio::write_pin(Port::A, 6, Level::High);
     gpio::write_pin(Port::B, 8, Level::High);
+    gpio::write_pin(Port::C, 15, Level::Low);
     gpio::set_func(Port::A, 6, 0);
     gpio::set_func(Port::B, 8, 0);
+    gpio::set_func(Port::C, 15, 0);
     gpio::configure_pin(Port::A, 6, PCR_OUT_ENABLE);
     gpio::configure_pin(Port::B, 8, PCR_OUT_ENABLE);
+    gpio::configure_pin(Port::C, 15, PCR_OUT_ENABLE);
     gpio::write_pin(Port::A, 6, Level::High);
     gpio::write_pin(Port::B, 8, Level::High);
+    gpio::write_pin(Port::C, 15, Level::Low);
 }

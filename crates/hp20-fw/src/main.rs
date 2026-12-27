@@ -1,7 +1,7 @@
 //! `OpenHP20` hardware diagnostic + USB CDC-ACM console firmware for Alientek HP20.
 //!
-//! Safety invariant: heater outputs (`PA6` enable and `PB8` PWM) are locked
-//! HIGH (inactive) immediately at reset, kept disarmed in [`Heater`], and
+//! Safety invariant: heater outputs are locked inactive (`PA6` and `PB8` HIGH,
+//! `PC15` LOW) immediately at reset, kept disarmed in [`Heater`], and
 //! re-asserted inside the panic handler.
 
 #![no_std]
@@ -304,7 +304,7 @@ fn handle_command(
               \x20 beep [hz] [ms] [q|m|l]  - test piezo buzzer\r\n\
               \x20 flashtest               - verify NV scratch sector erase/write/bounds\r\n\
               \x20 wdt                     - verify hardware watchdog counter & reload\r\n\
-              \x20 heater                  - report disarmed heater state & PA6/PB8 pins\r\n\
+              \x20 heater                  - report disarmed heater state & PA6/PB8/PC15 pins\r\n\
               \x20 dumpboot                - dump 40 KB bootloader as hex + CRC32\r\n\
               \x20 boot                    - reboot into factory WinUSB bootloader\r\n\
               \x20 reboot                  - trigger system reset\r\n",
@@ -498,15 +498,19 @@ fn handle_heater_cmd(
     usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
     serial: &mut SerialPort<'_, Hp20UsbBus>,
 ) {
-    let (pa6, pb8) = heater.pin_levels();
+    let (pa6, pb8, pc15) = heater.pin_levels();
     let mut out: String<96> = String::new();
     let _ = write!(
         out,
-        "OK heater armed={} power={} PA6={} PB8={}\r\n",
+        "OK heater armed={} power={} PA6={} PB8={} PC15={}\r\n",
         heater.is_armed(),
         heater.power_permille(),
         level_str(pa6),
         level_str(pb8),
+        match pc15 {
+            Level::Low => "LOW(OFF)",
+            Level::High => "HIGH(ON)",
+        },
     );
     usb_write_all(usb_dev, serial, out.as_bytes());
 }

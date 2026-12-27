@@ -46,6 +46,7 @@ const PCR_WRITABLE_MASK: u16 = 0xD276;
 /// panic handler:
 /// - `PA6` (active-LOW heater enable) -> output `HIGH` (OFF)
 /// - `PB8` (active-LOW heater PWM) -> output `HIGH` (OFF)
+/// - `PC15` (active-HIGH heater stage enable) -> output `LOW` (OFF)
 /// - `PA5` (active-LOW fan PWM) -> output `HIGH` (OFF)
 /// - `PA15` (buzzer PWM) -> output `HIGH` (silent)
 pub fn force_heater_safe_off() {
@@ -57,31 +58,35 @@ pub fn force_heater_safe_off() {
         regs::write_u16(gpio::PSPCR, pspcr & !0x001C);
     }
 
-    // Set output levels HIGH *before* enabling output drivers to avoid a glitch pulse.
+    // Latch inactive output levels *before* enabling output drivers to avoid a glitch pulse.
     write_pin(Port::A, 6, Level::High);
     write_pin(Port::B, 8, Level::High);
+    write_pin(Port::C, 15, Level::Low);
     write_pin(Port::A, 5, Level::High);
     write_pin(Port::A, 15, Level::High);
 
     // Clear alternate function (GPIO = 0) and enable push-pull outputs.
     set_func(Port::A, 6, 0);
     set_func(Port::B, 8, 0);
+    set_func(Port::C, 15, 0);
     set_func(Port::A, 5, 0);
     set_func(Port::A, 15, 0);
 
     configure_pin(Port::A, 6, PCR_OUT_ENABLE);
     configure_pin(Port::B, 8, PCR_OUT_ENABLE);
+    configure_pin(Port::C, 15, PCR_OUT_ENABLE);
     configure_pin(Port::A, 5, PCR_OUT_ENABLE);
     configure_pin(Port::A, 15, PCR_OUT_ENABLE);
 
-    // Re-assert HIGH levels after enabling drivers as defense-in-depth.
+    // Re-assert inactive levels after enabling drivers as defense-in-depth.
     write_pin(Port::A, 6, Level::High);
     write_pin(Port::B, 8, Level::High);
+    write_pin(Port::C, 15, Level::Low);
     write_pin(Port::A, 5, Level::High);
     write_pin(Port::A, 15, Level::High);
 }
 
-/// Configures a single pin's `PCR` register (masked to writable bits `0xD277`).
+/// Configures a single pin's `PCR` register (masked to writable bits `0xD276`, preserving `POUT`).
 pub fn configure_pin(port: Port, pin: u8, pcr_bits: u16) {
     let addr = gpio::PIN_CFG_BASE + (port as usize) * 0x40 + usize::from(pin) * 4;
     // SAFETY: `port` and `pin` select a valid HC32F460 PCR register; GPIO is unlocked.
