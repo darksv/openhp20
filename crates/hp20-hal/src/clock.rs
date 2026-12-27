@@ -9,9 +9,11 @@ pub const SYSCLK_HZ: u32 = 200_000_000;
 pub fn unlock_peripherals() {
     // SAFETY: Verified HC32F460 unlock sequences from stock V1.8 (`FUN_0000FE68`).
     unsafe {
-        // EFM unlock: 0x0123 then 0x3210
-        regs::write_u32(efm::FAPRT, 0x0123);
-        regs::write_u32(efm::FAPRT, 0x3210);
+        // EFM unlock: 0x0123 then 0x3210 (only if currently locked; writing KEY1 when unlocked locks EFM)
+        if regs::read_u32(efm::FAPRT) == 0 {
+            regs::write_u32(efm::FAPRT, 0x0123);
+            regs::write_u32(efm::FAPRT, 0x3210);
+        }
         // FCG unlock
         regs::write_u32(fcg::FCG0PC, 0xA5A5_0001);
         // GPIO unlock
@@ -87,20 +89,48 @@ pub fn init_200mhz() {
         // 9. Release JTAG TDI/TDO/TRST pins (keep SWDIO/SWCLK intact)
         let pspcr = regs::read_u16(gpio::PSPCR);
         regs::write_u16(gpio::PSPCR, pspcr & !0x001C);
+
+        // 10. Enable Cortex-M4 DWT cycle counter for cycle-accurate microsecond delays.
+        enable_dwt_cycle_counter();
     }
 }
 
-/// Busy-waits for approximately `ms` milliseconds at 200 MHz.
+const DEMCR: usize = 0xE000_EDFC;
+const DWT_CTRL: usize = 0xE000_1000;
+const DWT_CYCCNT: usize = 0xE000_1004;
+
+unsafe fn enable_dwt_cycle_counter() {
+    // SAFETY: Standard ARMv7-M CoreDebug DEMCR and DWT registers.
+    unsafe {
+        let demcr = regs::read_u32(DEMCR);
+        regs::write_u32(DEMCR, demcr | (1 << 24));
+        regs::write_u32(DWT_CYCCNT, 0);
+        let ctrl = regs::read_u32(DWT_CTRL);
+        regs::write_u32(DWT_CTRL, ctrl | 1);
+    }
+}
+
+/// Busy-waits for `ms` milliseconds using the 200 MHz hardware `DWT->CYCCNT` timer.
 pub fn delay_ms(ms: u32) {
-    // At 200 MHz, cortex_m::asm::delay takes ~1 cycle per count.
     for _ in 0..ms {
-        cortex_m::asm::delay(SYSCLK_HZ / 1_000);
+        delay_us(1_000);
     }
 }
 
-/// Busy-waits for approximately `us` microseconds at 200 MHz.
+/// Busy-waits for `us` microseconds using the 200 MHz hardware `DWT->CYCCNT` timer.
 pub fn delay_us(us: u32) {
-    cortex_m::asm::delay(us.saturating_mul(SYSCLK_HZ / 1_000_000));
+    // Chunk into 10 ms slices so `cycles` never approaches `u32::MAX` (21.4 s).
+    let mut rem = us;
+    while rem > 0 {
+        let slice = rem.min(10_000);
+        let target_cycles = slice * (SYSCLK_HZ / 1_000_000);
+        // SAFETY: `DWT->CYCCNT` is enabled during `init_200mhz()`.
+        let start = unsafe { regs::read_u32(DWT_CYCCNT) };
+        while unsafe { regs::read_u32(DWT_CYCCNT) }.wrapping_sub(start) < target_cycles {
+            core::hint::spin_loop();
+        }
+        rem -= slice;
+    }
 }
 
 /// Factory bootloader shared SRAM3 mailbox (`0x2002_6FFC`, last word of SRAM3).

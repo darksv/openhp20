@@ -9,8 +9,14 @@ use core::ptr::{read_volatile, write_volatile};
 pub mod efm {
     /// Flash access protection register (`FAPRT`): write `0x0123`, then `0x3210` to unlock.
     pub const FAPRT: usize = 0x4001_0400;
-    /// Flash read wait-cycle register (`FRMC`).
+    /// Flash read wait-cycle & cache register (`FRMC`).
     pub const FRMC: usize = 0x4001_0408;
+    /// Flash write/erase mode control register (`FWMC`).
+    pub const FWMC: usize = 0x4001_040C;
+    /// Flash status register (`FSR`): bit 4 = `OPTEND`, bit 8 = `RDY`.
+    pub const FSR: usize = 0x4001_0410;
+    /// Flash status clear register (`FSCLR`): write `0x13F` to clear flags.
+    pub const FSCLR: usize = 0x4001_0414;
 }
 
 /// SRAM controller (`CM_SRAMC`) register addresses.
@@ -147,6 +153,46 @@ pub mod tmra5 {
     pub const BCSTR: usize = BASE + 0x80;
     /// Channel 5 (index 4) PWM control register (`PCONR5`, u16): bit 12 = `OUTEN`.
     pub const PCONR5: usize = BASE + 0x140 + 4 * 4;
+}
+
+/// `TMRA_2` (`0x4001_5400`) register addresses (piezo buzzer PWM on `PA15`, ch index 0).
+pub mod tmra_buzzer {
+    /// Base address of `M4_TMRA2`.
+    pub const BASE: usize = 0x4001_5400;
+    /// Period register (`PERAR`, u16).
+    pub const PERAR: usize = BASE + 0x04;
+    /// Channel 1 (index 0) compare register (`CMPAR1`, u16).
+    pub const CMPAR1: usize = BASE + 0x40;
+    /// Base control register (`BCSTR`, u8): bit 0 = START, bit 1 = DIR (count up).
+    pub const BCSTR: usize = BASE + 0x80;
+    /// Channel 1 (index 0) PWM control register (`PCONR1`, u16): bit 12 = `OUTEN`.
+    pub const PCONR1: usize = BASE + 0x140;
+}
+
+/// `TMRA_4` (`0x4001_5C00`) register addresses (heater PWM on `PB8`, ch index 2, active-LOW).
+pub mod tmra_heater {
+    /// Base address of `M4_TMRA4`.
+    pub const BASE: usize = 0x4001_5C00;
+    /// Period register (`PERAR`, u16).
+    pub const PERAR: usize = BASE + 0x04;
+    /// Channel 3 (index 2) compare register (`CMPAR3`, u16).
+    pub const CMPAR3: usize = BASE + 0x40 + 2 * 4;
+    /// Base control register (`BCSTR`, u8): bit 0 = START, bit 1 = DIR (count up).
+    pub const BCSTR: usize = BASE + 0x80;
+    /// Channel 3 (index 2) PWM control register (`PCONR3`, u16): bit 12 = `OUTEN`.
+    pub const PCONR3: usize = BASE + 0x140 + 2 * 4;
+}
+
+/// Watchdog timer (`M4_WDT`, `0x4004_9000`) register addresses.
+pub mod wdt {
+    /// Base address of `M4_WDT`.
+    pub const BASE: usize = 0x4004_9000;
+    /// Control register (`CR`, u32, write-once after reset).
+    pub const CR: usize = BASE;
+    /// Status register (`SR`, u32): bits `[15:0]` = current countdown `CNT`.
+    pub const SR: usize = BASE + 0x04;
+    /// Refresh register (`RR`, u32): write `0x0123`, then `0x3210` to reload.
+    pub const RR: usize = BASE + 0x08;
 }
 
 /// `USBFS` (`0x400C_0000`) Synopsys DWC2 OTG FS register addresses.

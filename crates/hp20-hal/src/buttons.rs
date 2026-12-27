@@ -25,9 +25,11 @@ static L_PRESSED: AtomicBool = AtomicBool::new(false);
 static R_PRESSED: AtomicBool = AtomicBool::new(false);
 static L_CLICKS: AtomicU32 = AtomicU32::new(0);
 static R_CLICKS: AtomicU32 = AtomicU32::new(0);
+static L_HOLD_MS: AtomicU32 = AtomicU32::new(0);
+static R_HOLD_MS: AtomicU32 = AtomicU32::new(0);
 static BOTH_HOLD_MS: AtomicU32 = AtomicU32::new(0);
 
-/// Snapshot of debounced button levels and latched press events.
+/// Snapshot of debounced button levels, hold durations, and latched press events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ButtonSnapshot {
     /// Debounced state of Left (`PC13`): `true` when currently held down.
@@ -38,6 +40,10 @@ pub struct ButtonSnapshot {
     pub left_clicks: u32,
     /// Number of newly latched Right presses since the previous poll.
     pub right_clicks: u32,
+    /// Continuous duration in milliseconds that `L` alone has been held.
+    pub left_hold_ms: u32,
+    /// Continuous duration in milliseconds that `R` alone has been held.
+    pub right_hold_ms: u32,
     /// Continuous duration in milliseconds that both `L` and `R` have been held.
     pub both_hold_ms: u32,
 }
@@ -71,8 +77,21 @@ pub fn on_systick_1ms() {
     if l_now && r_now {
         let prev = BOTH_HOLD_MS.load(Ordering::Relaxed);
         BOTH_HOLD_MS.store(prev.saturating_add(1), Ordering::Relaxed);
+        L_HOLD_MS.store(0, Ordering::Relaxed);
+        R_HOLD_MS.store(0, Ordering::Relaxed);
     } else {
         BOTH_HOLD_MS.store(0, Ordering::Relaxed);
+        update_hold_counter(l_now, &L_HOLD_MS);
+        update_hold_counter(r_now, &R_HOLD_MS);
+    }
+}
+
+fn update_hold_counter(pressed: bool, counter: &AtomicU32) {
+    if pressed {
+        let prev = counter.load(Ordering::Relaxed);
+        counter.store(prev.saturating_add(1), Ordering::Relaxed);
+    } else {
+        counter.store(0, Ordering::Relaxed);
     }
 }
 
@@ -90,6 +109,8 @@ pub fn take_snapshot() -> ButtonSnapshot {
         right_pressed: R_PRESSED.load(Ordering::Relaxed),
         left_clicks: L_CLICKS.swap(0, Ordering::Relaxed),
         right_clicks: R_CLICKS.swap(0, Ordering::Relaxed),
+        left_hold_ms: L_HOLD_MS.load(Ordering::Relaxed),
+        right_hold_ms: R_HOLD_MS.load(Ordering::Relaxed),
         both_hold_ms: BOTH_HOLD_MS.load(Ordering::Relaxed),
     }
 }

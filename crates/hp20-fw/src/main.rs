@@ -1,7 +1,8 @@
 //! `OpenHP20` hardware diagnostic + USB CDC-ACM console firmware for Alientek HP20.
 //!
 //! Safety invariant: heater outputs (`PA6` enable and `PB8` PWM) are locked
-//! HIGH (inactive) immediately at reset and inside the panic handler.
+//! HIGH (inactive) immediately at reset, kept disarmed in [`Heater`], and
+//! re-asserted inside the panic handler.
 
 #![no_std]
 #![no_main]
@@ -16,13 +17,18 @@ use hp20_core::{
 };
 use hp20_hal::{
     adc::Adc1,
-    backlight, buttons, ch224q, clock,
+    backlight, buttons,
+    buzzer::{self, Volume},
+    ch224q, clock,
     display::Gc9307Display,
-    fan::{self, AuxRail},
-    gpio::{self, Level, PCR_OUT_ENABLE, Port},
+    fan,
+    flash::{self, FlashError},
+    gpio::{self, Level},
+    heater::Heater,
     regs,
     rgb::{self, Rgb},
     usb::{self, Hp20UsbBus},
+    wdt,
 };
 use usb_device::prelude::{StringDescriptors, UsbDevice, UsbDeviceBuilder, UsbError, UsbVidPid};
 use usbd_serial::{SerialPort, USB_CLASS_CDC};
@@ -55,6 +61,7 @@ struct Telemetry {
 #[exception]
 fn SysTick() {
     buttons::on_systick_1ms();
+    buzzer::on_systick_1ms();
 }
 
 #[entry]
@@ -70,12 +77,13 @@ fn main() -> ! {
         cortex_m::asm::isb();
     }
 
-    // 3. Configure 200 MHz PLL clock tree and release JTAG pins for PB3 backlight.
+    // 3. Configure 200 MHz PLL clock tree and release JTAG pins for PB3 backlight & PA15 buzzer.
     clock::init_200mhz();
-    gpio::force_heater_safe_off();
+    let heater = Heater::new_safe_off();
 
-    // 4. Bring up 1 kHz SysTick debounced buttons, ADC1, CH224Q I2C, Fan PWM, RGB LED, Display.
+    // 4. Bring up 1 kHz SysTick buttons, buzzer, ADC1, CH224Q I2C, Fan PWM, RGB LED, Display.
     buttons::init_systick_1khz();
+    buzzer::init();
     let mut adc = Adc1::init();
     ch224q::init();
     fan::init();
@@ -102,6 +110,9 @@ fn main() -> ! {
         .build();
     usb::post_init_hc32f460();
 
+    // 6. Start ~2.68 s hardware reset watchdog after peripheral bring-up.
+    wdt::init_2680ms();
+
     let mut fan_pct: u8 = 0;
     let mut pd_poll_div: u8 = 0;
     let mut pd_info = ch224q::read_pd_info();
@@ -113,12 +124,15 @@ fn main() -> ! {
     let mut last_ui_ms = buttons::millis().wrapping_sub(UI_REFRESH_MS);
 
     loop {
+        wdt::feed();
+
         poll_usb_console(
             &mut usb_dev,
             &mut serial,
             &mut cmd_buf,
             &mut last_tel,
             &mut fan_pct,
+            &heater,
         );
 
         let btn = buttons::take_snapshot();
@@ -164,6 +178,7 @@ fn main() -> ! {
 fn handle_buttons(btn: buttons::ButtonSnapshot, fan_pct: &mut u8) {
     if btn.both_hold_ms >= BOOT_HOLD_MS {
         fan::set_percent(0);
+        buzzer::silence();
         rgb::set_color(Rgb::new(0, 0, 60));
         clock::enter_usb_bootloader();
     }
@@ -178,6 +193,7 @@ fn handle_buttons(btn: buttons::ButtonSnapshot, fan_pct: &mut u8) {
             fan_changed = true;
         }
         if fan_changed {
+            buzzer::beep(2_700, 25, Volume::Quiet);
             fan::set_percent(*fan_pct);
             rgb::set_color(if *fan_pct > 0 {
                 Rgb::new(0, 20, 60)
@@ -202,6 +218,7 @@ fn poll_usb_console(
     cmd_buf: &mut String<64>,
     last_tel: &mut Telemetry,
     fan_pct: &mut u8,
+    heater: &Heater,
 ) {
     let mut rx_buf = [0u8; 64];
     for _ in 0..8 {
@@ -215,7 +232,14 @@ fn poll_usb_console(
                 match b {
                     b'\r' | b'\n' => {
                         if !cmd_buf.is_empty() {
-                            handle_command(cmd_buf.as_str(), usb_dev, serial, last_tel, fan_pct);
+                            handle_command(
+                                cmd_buf.as_str(),
+                                usb_dev,
+                                serial,
+                                last_tel,
+                                fan_pct,
+                                heater,
+                            );
                             cmd_buf.clear();
                         }
                     }
@@ -262,6 +286,7 @@ fn handle_command(
     serial: &mut SerialPort<'_, Hp20UsbBus>,
     tel: &mut Telemetry,
     fan_pct: &mut u8,
+    heater: &Heater,
 ) {
     let cmd = line.trim();
     let mut out: String<160> = String::new();
@@ -272,14 +297,17 @@ fn handle_command(
             serial,
             b"OpenHP20 USB Console (heater LOCKED OFF)\r\n\
               Commands:\r\n\
-              \x20 help           - show this help\r\n\
-              \x20 status         - print live sensors & USBFS CID\r\n\
-              \x20 fan <0-100>    - set fan PWM percent\r\n\
-              \x20 pa9 <0|1>      - toggle PA9 aux power rail\r\n\
-              \x20 rgb <r> <g> <b>- set WS2812 status LED (0-255)\r\n\
-              \x20 dumpboot       - dump 40 KB bootloader as hex + CRC32\r\n\
-              \x20 boot           - reboot directly into factory WinUSB bootloader\r\n\
-              \x20 reboot         - trigger system reset\r\n",
+              \x20 help                    - show this help\r\n\
+              \x20 status                  - print live sensors & USBFS CID\r\n\
+              \x20 fan <0-100>             - set fan PWM percent\r\n\
+              \x20 rgb <r> <g> <b>         - set WS2812 status LED (0-255)\r\n\
+              \x20 beep [hz] [ms] [q|m|l]  - test piezo buzzer\r\n\
+              \x20 flashtest               - verify NV scratch sector erase/write/bounds\r\n\
+              \x20 wdt                     - verify hardware watchdog counter & reload\r\n\
+              \x20 heater                  - report disarmed heater state & PA6/PB8 pins\r\n\
+              \x20 dumpboot                - dump 40 KB bootloader as hex + CRC32\r\n\
+              \x20 boot                    - reboot into factory WinUSB bootloader\r\n\
+              \x20 reboot                  - trigger system reset\r\n",
         );
     } else if cmd == "status" {
         let ntc = tel.ntc_deci_c.unwrap_or(-999);
@@ -312,8 +340,6 @@ fn handle_command(
         } else {
             usb_write_all(usb_dev, serial, b"ERR usage: fan <0-100>\r\n");
         }
-    } else if handle_debug_cmd(cmd, usb_dev, serial) {
-        // Handled by hardware diagnostic subcommand.
     } else if let Some(arg) = cmd.strip_prefix("rgb ") {
         let mut parts = arg.split_whitespace();
         let parsed = (
@@ -328,25 +354,27 @@ fn handle_command(
         } else {
             usb_write_all(usb_dev, serial, b"ERR usage: rgb <r> <g> <b>\r\n");
         }
+    } else if cmd == "beep" || cmd.starts_with("beep ") {
+        handle_beep_cmd(cmd, usb_dev, serial);
+    } else if cmd == "flashtest" {
+        handle_flashtest_cmd(usb_dev, serial);
+    } else if cmd == "wdt" {
+        handle_wdt_cmd(usb_dev, serial);
+    } else if cmd == "heater" {
+        handle_heater_cmd(heater, usb_dev, serial);
     } else if cmd == "dumpboot" {
         dump_bootloader(usb_dev, serial);
     } else if cmd == "boot" || cmd == "bootloader" {
         usb_write_all(usb_dev, serial, b"Entering USB bootloader...\r\n");
-        for _ in 0..40 {
-            let _ = usb_dev.poll(&mut [serial]);
-            usb::ensure_out_endpoints_armed();
-            clock::delay_ms(2);
-        }
+        flush_usb_and_delay(usb_dev, serial);
         fan::set_percent(0);
+        buzzer::silence();
         clock::enter_usb_bootloader();
     } else if cmd == "reboot" {
         usb_write_all(usb_dev, serial, b"Rebooting...\r\n");
-        for _ in 0..40 {
-            let _ = usb_dev.poll(&mut [serial]);
-            usb::ensure_out_endpoints_armed();
-            clock::delay_ms(2);
-        }
+        flush_usb_and_delay(usb_dev, serial);
         fan::set_percent(0);
+        buzzer::silence();
         clock::system_reset();
     } else {
         let _ = write!(out, "ERR unknown command '{cmd}' (try 'help')\r\n");
@@ -354,89 +382,152 @@ fn handle_command(
     }
 }
 
-/// Handles low-level GPIO/timer diagnostic subcommands (`pa9`, `pa5`, `tmra`).
-fn handle_debug_cmd(
+fn handle_beep_cmd(
     cmd: &str,
     usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
     serial: &mut SerialPort<'_, Hp20UsbBus>,
-) -> bool {
-    if let Some(arg) = cmd.strip_prefix("pc15 ") {
-        match arg.trim() {
-            "0" => {
-                gpio::set_func(Port::C, 15, 0);
-                gpio::write_pin(Port::C, 15, Level::Low);
-                gpio::configure_pin(Port::C, 15, PCR_OUT_ENABLE);
-                usb_write_all(usb_dev, serial, b"OK pc15=0\r\n");
-            }
-            "1" => {
-                gpio::set_func(Port::C, 15, 0);
-                gpio::write_pin(Port::C, 15, Level::High);
-                gpio::configure_pin(Port::C, 15, PCR_OUT_ENABLE);
-                usb_write_all(usb_dev, serial, b"OK pc15=1\r\n");
-            }
-            _ => usb_write_all(usb_dev, serial, b"ERR usage: pc15 <0|1>\r\n"),
+) {
+    let mut parts = cmd.split_whitespace();
+    let _ = parts.next(); // "beep"
+    let freq = parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(2_700);
+    let dur = parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(80);
+    let vol = match parts.next() {
+        Some("q" | "quiet") => Volume::Quiet,
+        Some("l" | "loud") => Volume::Loud,
+        _ => Volume::Medium,
+    };
+    buzzer::beep(freq, dur, vol);
+    let mut out: String<64> = String::new();
+    let _ = write!(out, "OK beep freq={freq}Hz dur={dur}ms vol={vol:?}\r\n");
+    usb_write_all(usb_dev, serial, out.as_bytes());
+}
+
+fn handle_flashtest_cmd(
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+) {
+    const PATTERN: [u32; 4] = [0x4F50_4850, 0x0001_0000, 0xCAFE_BABE, 0x1234_5678];
+    let mut out: String<160> = String::new();
+
+    // 1. Verify out-of-bounds protection refuses bootloader, app, and reserved top sector.
+    let bounds_ok = flash::erase_sector(0x0000_0000) == Err(FlashError::OutOfBounds)
+        && flash::erase_sector(0x0000_A000) == Err(FlashError::OutOfBounds)
+        && flash::erase_sector(0x0007_E000) == Err(FlashError::OutOfBounds);
+
+    // 2. Full erase -> blank check -> program -> readback -> re-erase -> blank check on Sector 62.
+    wdt::feed();
+    let res = flash::erase_sector(flash::NV_CONFIG_SECTOR).and_then(|()| {
+        wdt::feed();
+        let mut erased = [0u32; 4];
+        flash::read_words(flash::NV_CONFIG_SECTOR, &mut erased)?;
+        if erased != [0xFFFF_FFFF; 4] {
+            return Err(FlashError::VerifyFailed);
         }
-        return true;
-    }
-    if let Some(arg) = cmd.strip_prefix("pa9 ") {
-        match arg.trim() {
-            "0" => {
-                fan::set_aux_rail(AuxRail::Disabled);
-                usb_write_all(usb_dev, serial, b"OK pa9=0\r\n");
-            }
-            "1" => {
-                fan::set_aux_rail(AuxRail::Enabled);
-                usb_write_all(usb_dev, serial, b"OK pa9=1\r\n");
-            }
-            _ => usb_write_all(usb_dev, serial, b"ERR usage: pa9 <0|1>\r\n"),
+        flash::write_words(flash::NV_CONFIG_SECTOR, &PATTERN)?;
+        wdt::feed();
+        let mut readback = [0u32; 4];
+        flash::read_words(flash::NV_CONFIG_SECTOR, &mut readback)?;
+        if readback != PATTERN {
+            return Err(FlashError::VerifyFailed);
         }
-        return true;
-    }
-    if let Some(arg) = cmd.strip_prefix("pa5 ") {
-        match arg.trim() {
-            "0" => {
-                gpio::set_func(Port::A, 5, 0);
-                gpio::write_pin(Port::A, 5, Level::Low);
-                gpio::configure_pin(Port::A, 5, PCR_OUT_ENABLE);
-                usb_write_all(usb_dev, serial, b"OK pa5=GPIO_LOW\r\n");
-            }
-            "1" => {
-                gpio::set_func(Port::A, 5, 0);
-                gpio::write_pin(Port::A, 5, Level::High);
-                gpio::configure_pin(Port::A, 5, PCR_OUT_ENABLE);
-                usb_write_all(usb_dev, serial, b"OK pa5=GPIO_HIGH\r\n");
-            }
-            "pwm" => {
-                fan::init();
-                usb_write_all(usb_dev, serial, b"OK pa5=PWM\r\n");
-            }
-            _ => usb_write_all(usb_dev, serial, b"ERR usage: pa5 <0|1|pwm>\r\n"),
+        // Re-erase after verification so non-FF -> FF erase is also proven on silicon.
+        flash::erase_sector(flash::NV_CONFIG_SECTOR)?;
+        wdt::feed();
+        flash::read_words(flash::NV_CONFIG_SECTOR, &mut erased)?;
+        if erased != [0xFFFF_FFFF; 4] {
+            return Err(FlashError::VerifyFailed);
         }
-        return true;
+        Ok(readback)
+    });
+
+    match (bounds_ok, res) {
+        (true, Ok(words)) => {
+            let _ = write!(
+                out,
+                "OK flashtest sector=0x{:06X} bounds=PASS rw_erase=PASS words=[0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X}]\r\n",
+                flash::NV_CONFIG_SECTOR,
+                words[0],
+                words[1],
+                words[2],
+                words[3],
+            );
+        }
+        (false, _) => {
+            let _ = write!(out, "ERR flashtest bounds check failed\r\n");
+        }
+        (true, Err(err)) => {
+            let _ = write!(
+                out,
+                "ERR flashtest {err} fsr=0x{:08X}\r\n",
+                flash::status_reg(),
+            );
+        }
     }
-    if cmd == "tmra" {
-        let mut out: String<128> = String::new();
-        // SAFETY: Read-only diagnostic dump of TMRA3 (0x4001_5800) and PA5 pin config.
-        let (cnt, per, cmp, bcs, pco, pcr, pfsr, fcg2) = unsafe {
-            (
-                regs::read_u16(0x4001_5800),
-                regs::read_u16(0x4001_5804),
-                regs::read_u16(0x4001_5854),
-                regs::read_u16(0x4001_5880),
-                regs::read_u16(0x4001_5954),
-                regs::read_u16(0x4005_3C00 + 5 * 4),
-                regs::read_u16(0x4005_3C00 + 5 * 4 + 2),
-                regs::read_u32(0x4004_8008),
-            )
-        };
-        let _ = write!(
-            out,
-            "cnt={cnt:04X} per={per:04X} cmp={cmp:04X} bcs={bcs:04X} pco={pco:04X} pcr={pcr:04X} pfsr={pfsr:04X} fcg2={fcg2:08X}\r\n"
-        );
-        usb_write_all(usb_dev, serial, out.as_bytes());
-        return true;
+    usb_write_all(usb_dev, serial, out.as_bytes());
+}
+
+fn handle_wdt_cmd(
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+) {
+    wdt::feed();
+    clock::delay_us(200);
+    let c0 = wdt::counter();
+    clock::delay_ms(50);
+    let c1 = wdt::counter();
+    wdt::feed();
+    clock::delay_us(200);
+    let c2 = wdt::counter();
+    let mut out: String<96> = String::new();
+    let _ = write!(
+        out,
+        "OK wdt start=0x{c0:04X} after_50ms=0x{c1:04X} after_feed=0x{c2:04X} delta={}\r\n",
+        c0.saturating_sub(c1),
+    );
+    usb_write_all(usb_dev, serial, out.as_bytes());
+}
+
+fn handle_heater_cmd(
+    heater: &Heater,
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+) {
+    let (pa6, pb8) = heater.pin_levels();
+    let mut out: String<96> = String::new();
+    let _ = write!(
+        out,
+        "OK heater armed={} power={} PA6={} PB8={}\r\n",
+        heater.is_armed(),
+        heater.power_permille(),
+        level_str(pa6),
+        level_str(pb8),
+    );
+    usb_write_all(usb_dev, serial, out.as_bytes());
+}
+
+const fn level_str(level: Level) -> &'static str {
+    match level {
+        Level::High => "HIGH(OFF)",
+        Level::Low => "LOW(ON)",
     }
-    false
+}
+
+fn flush_usb_and_delay(
+    usb_dev: &mut UsbDevice<'_, Hp20UsbBus>,
+    serial: &mut SerialPort<'_, Hp20UsbBus>,
+) {
+    for _ in 0..40 {
+        wdt::feed();
+        let _ = usb_dev.poll(&mut [serial]);
+        usb::ensure_out_endpoints_armed();
+        clock::delay_ms(2);
+    }
 }
 
 /// Streams `0x0000_0000..0x0000_9FFF` (40 KB) as framed 32-byte hex lines with a trailing CRC32.
@@ -450,6 +541,7 @@ fn dump_bootloader(
     let mut line_buf: String<80> = String::new();
 
     for offset in (0..BOOTLOADER_LEN).step_by(32) {
+        wdt::feed();
         line_buf.clear();
         let _ = write!(line_buf, "{offset:04X}:");
         for i in 0..32 {
@@ -485,6 +577,7 @@ fn usb_write_all(
 ) {
     let mut retries: u32 = 0;
     while !data.is_empty() {
+        wdt::feed();
         let _ = usb_dev.poll(&mut [serial]);
         usb::ensure_out_endpoints_armed();
         let chunk = &data[..data.len().min(60)];
@@ -520,6 +613,7 @@ fn find_last_written_flash_offset() -> u32 {
 #[panic_handler]
 fn panic(_info: &PanicInfo<'_>) -> ! {
     gpio::force_heater_safe_off();
+    buzzer::silence();
     rgb::set_color(Rgb::new(80, 0, 0));
     loop {
         cortex_m::asm::wfi();
