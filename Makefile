@@ -3,7 +3,7 @@ ELF    := target/$(TARGET)/release/hp20-fw
 BIN    := build/openhp20.bin
 ATK    := build/openhp20.atk
 
-.PHONY: test fmt clippy build clean
+.PHONY: test fmt clippy build build-usb clean
 
 test:
 	cargo test -p hp20-core
@@ -17,11 +17,18 @@ clippy:
 	cargo clippy -p hp20-fw --target $(TARGET) -- -D warnings
 
 build:
-	cargo build -p hp20-fw --release --target $(TARGET)
+	cargo build -p hp20-fw --bin hp20-fw --release --target $(TARGET)
 	mkdir -p build
 	llvm-objcopy -O binary $(ELF) $(BIN)
 	python3 tools/hp20_tool.py pack $(BIN) $(ATK) --hw-ver 10 --app-ver 19 --tail-pad 2048
 	python3 tools/hp20_tool.py inspect $(ATK)
+
+build-usb:
+	cargo build -p hp20-fw --bin usb_console --release --target $(TARGET)
+	mkdir -p build
+	llvm-objcopy -O binary target/$(TARGET)/release/usb_console build/usb_console.bin
+	python3 tools/hp20_tool.py pack build/usb_console.bin build/usb_console.atk --hw-ver 10 --app-ver 19 --tail-pad 2048
+	python3 tools/hp20_tool.py inspect build/usb_console.atk
 
 clean:
 	cargo clean
