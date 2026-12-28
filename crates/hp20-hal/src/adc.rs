@@ -124,11 +124,11 @@ impl Adc1 {
             acc[4] += u32::from(s.fan_raw);
         }
         Ok(AdcRawSample {
-            tc_raw: (acc[0] / 8) as u16,
-            ntc_raw: (acc[1] / 8) as u16,
-            current_raw: (acc[2] / 8) as u16,
-            vin_raw: (acc[3] / 8) as u16,
-            fan_raw: (acc[4] / 8) as u16,
+            tc_raw: ((acc[0] + 4) / 8) as u16,
+            ntc_raw: ((acc[1] + 4) / 8) as u16,
+            current_raw: ((acc[2] + 4) / 8) as u16,
+            vin_raw: ((acc[3] + 4) / 8) as u16,
+            fan_raw: ((acc[4] + 4) / 8) as u16,
         })
     }
 }

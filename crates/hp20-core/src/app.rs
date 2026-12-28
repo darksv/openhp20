@@ -416,6 +416,79 @@ pub struct UiSnapshot<'a> {
     pub uptime_s: u32,
 }
 
+const DISPLAY_PLATE_TAU_MS: f32 = 250.0;
+const DISPLAY_NTC_TAU_MS: f32 = 350.0;
+const DISPLAY_HYSTERESIS_DECI_C: f32 = 0.75;
+
+/// Honest EMA + Schmitt-trigger hysteresis filter for `0.1 °C` UI readouts.
+///
+/// Suppresses 1-LSB ADC quantization chatter without ever clamping to the setpoint or
+/// delaying safety/PID loops (which always consume unfiltered raw readings).
+#[derive(Debug, Clone, Copy)]
+struct DisplayReadoutFilter {
+    ema: f32,
+    shown: i16,
+    initialized: bool,
+    tau_ms: f32,
+    deadband: f32,
+}
+
+impl DisplayReadoutFilter {
+    const fn new(tau_ms: f32, deadband: f32) -> Self {
+        Self {
+            ema: 0.0,
+            shown: 0,
+            initialized: false,
+            tau_ms,
+            deadband,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.initialized = false;
+    }
+
+    fn update(&mut self, raw: i16, dt_ms: u16) -> i16 {
+        if !self.initialized {
+            self.ema = f32::from(raw);
+            self.shown = raw;
+            self.initialized = true;
+            return raw;
+        }
+        let dt = f32::from(dt_ms);
+        let alpha = dt / (self.tau_ms + dt);
+        self.ema += alpha * (f32::from(raw) - self.ema);
+        let diff = self.ema - f32::from(self.shown);
+        if diff >= self.deadband || diff <= -self.deadband {
+            self.shown = round_to_i16(self.ema);
+        }
+        self.shown
+    }
+
+    const fn value_or(&self, fallback: i16) -> i16 {
+        if self.initialized {
+            self.shown
+        } else {
+            fallback
+        }
+    }
+}
+
+fn round_to_i16(v: f32) -> i16 {
+    let clamped = v.clamp(f32::from(i16::MIN), f32::from(i16::MAX));
+    let shifted = if clamped >= 0.0 {
+        clamped + 0.5
+    } else {
+        clamped - 0.5
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "clamped to i16::MIN..=i16::MAX before integer cast"
+    )]
+    let out = shifted as i16;
+    out
+}
+
 /// Complete `OpenHP20` v1.0 application controller.
 pub struct AppController {
     persisted: PersistedState,
@@ -451,7 +524,9 @@ pub struct AppController {
     last_safety: SafetyOutput,
     last_budget: PowerBudget,
     last_plate_raw_deci_c: i16,
+    plate_display_filter: DisplayReadoutFilter,
     last_ntc_deci_c: Option<i16>,
+    ntc_display_filter: DisplayReadoutFilter,
     last_vin_mv: u16,
     last_supply_mode: SupplyMode,
 }
@@ -515,7 +590,15 @@ impl AppController {
                 i_lim_a: 0.0,
             },
             last_plate_raw_deci_c: 250,
+            plate_display_filter: DisplayReadoutFilter::new(
+                DISPLAY_PLATE_TAU_MS,
+                DISPLAY_HYSTERESIS_DECI_C,
+            ),
             last_ntc_deci_c: boot_ntc_deci_c,
+            ntc_display_filter: DisplayReadoutFilter::new(
+                DISPLAY_NTC_TAU_MS,
+                DISPLAY_HYSTERESIS_DECI_C,
+            ),
             last_vin_mv: 5_000,
             last_supply_mode: SupplyMode::Unknown,
         }
@@ -549,8 +632,12 @@ impl AppController {
             f32::from(self.last_plate_raw_deci_c) / 10.0,
         );
         let plate_display = self
-            .last_plate_raw_deci_c
+            .plate_display_filter
+            .value_or(self.last_plate_raw_deci_c)
             .saturating_add(self.persisted.config.temp_offset_deci_c);
+        let ntc_display = self
+            .last_ntc_deci_c
+            .map(|raw| self.ntc_display_filter.value_or(raw));
         #[expect(
             clippy::cast_possible_truncation,
             reason = "uptime_s fits in u32 for 136 years"
@@ -567,7 +654,7 @@ impl AppController {
             persisted: &self.persisted,
             plate_display_deci_c: plate_display,
             plate_raw_deci_c: self.last_plate_raw_deci_c,
-            ntc_deci_c: self.last_ntc_deci_c,
+            ntc_deci_c: ntc_display,
             vin_mv: self.last_vin_mv,
             supply_mode: self.last_supply_mode,
             budget: self.last_budget,
@@ -595,7 +682,15 @@ impl AppController {
         let dt_ms = inp.dt_ms.clamp(1, 200);
         self.uptime_ms = self.uptime_ms.saturating_add(u64::from(dt_ms));
         self.last_plate_raw_deci_c = inp.plate_raw_deci_c;
+        let _ = self
+            .plate_display_filter
+            .update(inp.plate_raw_deci_c, dt_ms);
         self.last_ntc_deci_c = inp.ntc_deci_c;
+        if let Some(ntc) = inp.ntc_deci_c {
+            let _ = self.ntc_display_filter.update(ntc, dt_ms);
+        } else {
+            self.ntc_display_filter.reset();
+        }
         self.last_vin_mv = inp.vin_mv;
         self.last_supply_mode = inp.supply_mode;
 
@@ -1998,5 +2093,53 @@ mod tests {
         assert!(!out.allow_heater);
         assert_eq!(out.heater_duty_permille, 0);
         assert_eq!(app.screen(), Screen::Heat { active: false });
+    }
+
+    #[test]
+    fn display_filter_suppresses_one_lsb_chatter() {
+        let mut app = AppController::new(PersistedState::default(), Some(216));
+        for i in 0..250 {
+            let mut inp = idle_tick(5_110, 292 + (i % 2), ButtonLevels::BOTH_UP);
+            inp.ntc_deci_c = Some(216 + (i % 2));
+            let _ = app.tick(inp);
+            let snap = app.ui_snapshot();
+            assert_eq!(
+                snap.plate_display_deci_c, 292,
+                "1-LSB plate chatter must not toggle tenths digit (iter {i})"
+            );
+            assert_eq!(
+                snap.ntc_deci_c,
+                Some(216),
+                "1-LSB NTC chatter must not toggle CASE tenths digit (iter {i})"
+            );
+        }
+    }
+
+    #[test]
+    fn display_filter_tracks_real_ramp_and_clears_lost_ntc() {
+        let mut app = AppController::new(PersistedState::default(), Some(250));
+        // Initial boot reading snaps immediately (no slow startup ramp from 0).
+        let _ = app.tick(idle_tick(28_000, 1_200, ButtonLevels::BOTH_UP));
+        assert_eq!(app.ui_snapshot().plate_display_deci_c, 1_200);
+
+        // Ramp +2.0 C/s (0.4 deci-C per 20 ms tick) for 10 s to 140.0 C, then hold for 2 s.
+        for i in 1..=500i16 {
+            let temp = 1_200 + (i * 2) / 5;
+            let _ = app.tick(idle_tick(28_000, temp, ButtonLevels::BOTH_UP));
+        }
+        for _ in 0..100 {
+            let _ = app.tick(idle_tick(28_000, 1_400, ButtonLevels::BOTH_UP));
+        }
+        let settled = app.ui_snapshot().plate_display_deci_c;
+        assert!(
+            (1_399..=1_401).contains(&settled),
+            "expected honest settled temp ~140.0 C, got {settled}"
+        );
+
+        // Lost NTC must immediately propagate as None (never hidden by filter).
+        let mut lost = idle_tick(28_000, 1_400, ButtonLevels::BOTH_UP);
+        lost.ntc_deci_c = None;
+        let _ = app.tick(lost);
+        assert_eq!(app.ui_snapshot().ntc_deci_c, None);
     }
 }
