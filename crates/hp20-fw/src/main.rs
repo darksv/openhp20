@@ -515,12 +515,16 @@ fn run_base_tick(rt: &mut RuntimeState, now: u32, dt_ms: u16) {
         &mut rt.diag,
     );
 
-    if rt.ui_more_slices || rt.tick_div.is_multiple_of(5) {
+    // Sliced 320x172 LCD refresh: runs every 20 ms tick because steady-state widgets are
+    // dirty-cached (zero SPI traffic when unchanged, instant <20 ms response to button presses!).
+    {
         let snap = rt.app.ui_snapshot();
         rt.ui_more_slices = matches!(
             rt.renderer.render_slice(&mut rt.display, &snap),
             Ok(RenderProgress::MoreSlicesPending)
         );
+    }
+    if rt.tick_div.is_multiple_of(5) {
         rgb::set_color(eval_led_rgb(out.led, now));
     }
 

@@ -102,6 +102,22 @@ pub enum RenderProgress {
     Idle,
 }
 
+/// Dirty-tracking state so steady-state ticks never blank or redraw unchanged widgets.
+#[derive(Debug, Clone, Copy, Default)]
+struct DirtyCache {
+    topbar_badge: Option<u8>,
+    subline: Option<(Option<i16>, u8)>,
+    side_card_bg_drawn: bool,
+    side_card_sig: u64,
+    home_dock_sel: Option<HomeTile>,
+    bar_sig: Option<(u8, u16, u8, bool)>,
+    footer_sig: Option<(Option<ToastKind>, u8, bool)>,
+    page_body_sig: Option<u64>,
+    body_pending_mask: u8,
+    curve_sig: Option<(usize, i16)>,
+    curve_pending_mask: u8,
+}
+
 /// Sliced `320×172` `OpenHP20` v1.0 renderer.
 #[derive(Debug, Clone, Copy)]
 pub struct UiRenderer {
@@ -111,6 +127,7 @@ pub struct UiRenderer {
     /// Round-robin phase `0..4` for steady-state incremental refreshes (bounds SPI per tick).
     steady_phase: u8,
     hero: HeroTempCache,
+    cache: DirtyCache,
 }
 
 impl Default for UiRenderer {
@@ -128,6 +145,19 @@ impl UiRenderer {
             transition_slice: 0,
             steady_phase: 0,
             hero: HeroTempCache::new(),
+            cache: DirtyCache {
+                topbar_badge: None,
+                subline: None,
+                side_card_bg_drawn: false,
+                side_card_sig: 0,
+                home_dock_sel: None,
+                bar_sig: None,
+                footer_sig: None,
+                page_body_sig: None,
+                body_pending_mask: 0,
+                curve_sig: None,
+                curve_pending_mask: 0,
+            },
         }
     }
 
@@ -137,6 +167,7 @@ impl UiRenderer {
         self.transition_slice = 0;
         self.steady_phase = 0;
         self.hero.invalidate();
+        self.cache = DirtyCache::default();
     }
 
     /// Renders at most one bounded SPI slice (`<= 17,500 px`, `< 20 ms` on hardware) of `snap`.
@@ -157,6 +188,7 @@ impl UiRenderer {
             self.transition_slice = 0;
             self.steady_phase = 0;
             self.hero.invalidate();
+            self.cache = DirtyCache::default();
         }
 
         if self.transition_slice < 9 {
@@ -170,7 +202,7 @@ impl UiRenderer {
             });
         }
 
-        // Steady-state 4-phase round-robin: keeps every base-loop tick well under 20 ms.
+        // Steady-state 4-phase round-robin: only dirty widgets redraw (zero flicker!).
         let phase = self.steady_phase;
         self.steady_phase = (self.steady_phase + 1) % 4;
         self.draw_incremental_phase(display, page, phase, snap)?;
@@ -202,7 +234,9 @@ impl UiRenderer {
                     &Rectangle::new(Point::new(0, 0), Size::new(DISPLAY_WIDTH, 24)),
                     band_bg,
                 )?;
-                draw_topbar(display, page, snap)
+                draw_topbar(display, page, snap)?;
+                self.cache.topbar_badge = Some(topbar_badge_id(page, snap));
+                Ok(())
             }
             1 => display.fill_solid(
                 &Rectangle::new(Point::new(0, 24), Size::new(DISPLAY_WIDTH, 32)),
@@ -237,79 +271,299 @@ impl UiRenderer {
     where
         D: DrawTarget<Color = Rgb565>,
     {
+        let body_sig = compute_body_sig(page, snap);
+        if self.cache.page_body_sig != Some(body_sig) {
+            self.cache.page_body_sig = Some(body_sig);
+            self.cache.body_pending_mask = 0b0111;
+        }
+        let csig = curve_sig(snap);
+        if self.cache.curve_sig != Some(csig) {
+            self.cache.curve_sig = Some(csig);
+            self.cache.curve_pending_mask = 0b0111;
+        }
+
+        let phase_bit = 1u8 << phase.min(3);
+        let body_dirty = (self.cache.body_pending_mask & phase_bit) != 0;
+        let curve_dirty = (self.cache.curve_pending_mask & phase_bit) != 0;
+        self.cache.body_pending_mask &= !phase_bit;
+        self.cache.curve_pending_mask &= !phase_bit;
+
         match phase {
-            0 => {
-                draw_topbar(display, page, snap)?;
-                match page {
-                    VisualPage::Home
-                    | VisualPage::HeatNormal
-                    | VisualPage::RepairReady
-                    | VisualPage::RepairActive => {
-                        let fg =
-                            plate_temp_color(snap.plate_raw_deci_c, snap.safety.allow_heater());
-                        self.hero.draw(
-                            display,
-                            Point::new(8, 36),
-                            snap.plate_display_deci_c,
-                            snap.persisted.config.temp_unit,
-                            fg,
-                            BG,
-                        )?;
-                        if page == VisualPage::Home {
-                            draw_home_subline(display, snap)?;
-                        }
+            0 => self.draw_phase_0(display, page, snap, body_dirty, curve_dirty),
+            1 => self.draw_phase_1(display, page, snap, body_dirty, curve_dirty),
+            2 => self.draw_phase_2(display, page, snap, body_dirty, curve_dirty),
+            _ => {
+                let fsig = (
+                    snap.toast,
+                    snap.dfu_progress_pct,
+                    snap.safety.allow_heater(),
+                );
+                if self.cache.footer_sig != Some(fsig) {
+                    draw_footer(display, page, snap)?;
+                    self.cache.footer_sig = Some(fsig);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn draw_phase_0<D>(
+        &mut self,
+        display: &mut D,
+        page: VisualPage,
+        snap: &UiSnapshot<'_>,
+        body_dirty: bool,
+        curve_dirty: bool,
+    ) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Rgb565>,
+    {
+        let badge = topbar_badge_id(page, snap);
+        if self.cache.topbar_badge != Some(badge) {
+            draw_topbar(display, page, snap)?;
+            self.cache.topbar_badge = Some(badge);
+        }
+        match page {
+            VisualPage::Home
+            | VisualPage::HeatNormal
+            | VisualPage::RepairReady
+            | VisualPage::RepairActive => {
+                let fg = plate_temp_color(snap.plate_raw_deci_c, snap.safety.allow_heater());
+                self.hero.draw(
+                    display,
+                    Point::new(8, 36),
+                    snap.plate_display_deci_c,
+                    snap.persisted.config.temp_unit,
+                    fg,
+                    BG,
+                )?;
+                if page == VisualPage::Home {
+                    let sub = (snap.ntc_deci_c, snap.fan_pct);
+                    if self.cache.subline != Some(sub) {
+                        draw_home_subline(display, snap)?;
+                        self.cache.subline = Some(sub);
                     }
-                    VisualPage::HeatCurve | VisualPage::ReflowActive => {
-                        draw_curve_header(display, snap)?;
-                        draw_curve_strip(display, snap, 0)?;
-                    }
-                    VisualPage::ReflowSelect => draw_reflow_select_tabs(display, snap)?,
-                    VisualPage::ReflowReady => draw_reflow_ready_body(display, snap)?,
-                    VisualPage::ReflowCustom => draw_custom_rows(display, snap, 0, 1)?,
-                    VisualPage::RepairGrid => {}
-                    VisualPage::Settings => draw_settings_rows(display, snap, 0, 1)?,
-                    VisualPage::SystemInfo => draw_sysinfo_rows(display, snap, 0, 3)?,
-                    VisualPage::Sleep => draw_sleep_body(display, snap)?,
-                    VisualPage::FaultOverlay => draw_fault_body(display, snap)?,
                 }
             }
-            1 => match page {
-                VisualPage::Home
-                | VisualPage::HeatNormal
-                | VisualPage::RepairReady
-                | VisualPage::RepairActive => {
-                    draw_side_card(display, page, snap)?;
+            VisualPage::HeatCurve | VisualPage::ReflowActive => {
+                if body_dirty {
+                    draw_curve_header(display, snap)?;
                 }
-                VisualPage::HeatCurve | VisualPage::ReflowActive => {
-                    draw_curve_strip(display, snap, 1)?;
+                if curve_dirty {
+                    draw_curve_strip(display, snap, 0)?;
                 }
-                VisualPage::ReflowSelect => draw_reflow_select_body(display, snap)?,
-                VisualPage::ReflowCustom => draw_custom_rows(display, snap, 1, 3)?,
-                VisualPage::RepairGrid => draw_repair_grid_row(display, snap, 0)?,
-                VisualPage::Settings => draw_settings_rows(display, snap, 1, 3)?,
-                VisualPage::SystemInfo => draw_sysinfo_rows(display, snap, 3, 6)?,
-                _ => {}
-            },
-            2 => match page {
-                VisualPage::Home => draw_home_dock(display, snap)?,
-                VisualPage::HeatNormal
-                | VisualPage::ReflowReady
-                | VisualPage::RepairReady
-                | VisualPage::RepairActive => {
-                    draw_power_or_arm_bar(display, snap)?;
-                }
-                VisualPage::HeatCurve | VisualPage::ReflowActive => {
-                    draw_curve_strip(display, snap, 2)?;
-                }
-                VisualPage::ReflowCustom => draw_custom_rows(display, snap, 3, 5)?,
-                VisualPage::RepairGrid => draw_repair_grid_row(display, snap, 1)?,
-                VisualPage::Settings => draw_settings_rows(display, snap, 3, 5)?,
-                _ => {}
-            },
-            _ => draw_footer(display, page, snap)?,
+            }
+            VisualPage::ReflowSelect if body_dirty => draw_reflow_select_tabs(display, snap)?,
+            VisualPage::ReflowReady if body_dirty => draw_reflow_ready_body(display, snap)?,
+            VisualPage::ReflowCustom if body_dirty => draw_custom_rows(display, snap, 0, 1)?,
+            VisualPage::Settings if body_dirty => draw_settings_rows(display, snap, 0, 1)?,
+            VisualPage::SystemInfo if body_dirty => draw_sysinfo_rows(display, snap, 0, 3)?,
+            VisualPage::Sleep if body_dirty => draw_sleep_body(display, snap)?,
+            VisualPage::FaultOverlay if body_dirty => draw_fault_body(display, snap)?,
+            _ => {}
         }
         Ok(())
     }
+
+    fn draw_phase_1<D>(
+        &mut self,
+        display: &mut D,
+        page: VisualPage,
+        snap: &UiSnapshot<'_>,
+        body_dirty: bool,
+        curve_dirty: bool,
+    ) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Rgb565>,
+    {
+        match page {
+            VisualPage::Home
+            | VisualPage::HeatNormal
+            | VisualPage::RepairReady
+            | VisualPage::RepairActive => {
+                let ssig = compute_side_card_sig(page, snap);
+                if !self.cache.side_card_bg_drawn || self.cache.side_card_sig != ssig {
+                    draw_side_card(display, page, snap, !self.cache.side_card_bg_drawn)?;
+                    self.cache.side_card_bg_drawn = true;
+                    self.cache.side_card_sig = ssig;
+                }
+            }
+            VisualPage::HeatCurve | VisualPage::ReflowActive if curve_dirty => {
+                draw_curve_strip(display, snap, 1)?;
+            }
+            VisualPage::ReflowSelect if body_dirty => draw_reflow_select_body(display, snap)?,
+            VisualPage::ReflowCustom if body_dirty => draw_custom_rows(display, snap, 1, 3)?,
+            VisualPage::RepairGrid if body_dirty => draw_repair_grid_row(display, snap, 0)?,
+            VisualPage::Settings if body_dirty => draw_settings_rows(display, snap, 1, 3)?,
+            VisualPage::SystemInfo if body_dirty => draw_sysinfo_rows(display, snap, 3, 6)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn draw_phase_2<D>(
+        &mut self,
+        display: &mut D,
+        page: VisualPage,
+        snap: &UiSnapshot<'_>,
+        body_dirty: bool,
+        curve_dirty: bool,
+    ) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Rgb565>,
+    {
+        match page {
+            VisualPage::Home => {
+                let sel = match snap.screen {
+                    Screen::Home { selected } => selected,
+                    _ => HomeTile::Heat,
+                };
+                if self.cache.home_dock_sel != Some(sel) {
+                    draw_home_dock(display, snap)?;
+                    self.cache.home_dock_sel = Some(sel);
+                }
+            }
+            VisualPage::HeatNormal
+            | VisualPage::ReflowReady
+            | VisualPage::RepairReady
+            | VisualPage::RepairActive => {
+                let bsig = (
+                    snap.arm_progress_pct,
+                    snap.duty_permille / 10,
+                    snap.fan_pct,
+                    snap.safety.allow_heater(),
+                );
+                if self.cache.bar_sig != Some(bsig) {
+                    draw_power_or_arm_bar(display, snap)?;
+                    self.cache.bar_sig = Some(bsig);
+                }
+            }
+            VisualPage::HeatCurve | VisualPage::ReflowActive if curve_dirty => {
+                draw_curve_strip(display, snap, 2)?;
+            }
+            VisualPage::ReflowCustom if body_dirty => draw_custom_rows(display, snap, 3, 5)?,
+            VisualPage::RepairGrid if body_dirty => draw_repair_grid_row(display, snap, 1)?,
+            VisualPage::Settings if body_dirty => draw_settings_rows(display, snap, 3, 5)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+const fn topbar_badge_id(page: VisualPage, snap: &UiSnapshot<'_>) -> u8 {
+    match page {
+        VisualPage::Sleep => return 6,
+        VisualPage::FaultOverlay => return 5,
+        _ => {}
+    }
+    if snap.safety.allow_heater() {
+        if snap.safety.power_stalled { 4 } else { 3 }
+    } else if snap.plate_raw_deci_c >= 500 {
+        2
+    } else if snap.safety.active_faults.contains(FaultFlags::UNDERVOLTAGE) {
+        1
+    } else {
+        0
+    }
+}
+
+fn curve_sig(snap: &UiSnapshot<'_>) -> (usize, i16) {
+    let samples = snap.curve.plate_samples();
+    (samples.len(), samples.last().copied().unwrap_or(0))
+}
+
+fn mix_u64(mut h: u64, v: u64) -> u64 {
+    h ^= v;
+    h.wrapping_mul(0x517C_C1B7_2722_0A95)
+}
+
+fn compute_side_card_sig(page: VisualPage, snap: &UiSnapshot<'_>) -> u64 {
+    let mut h = 0x9E37_79B9_7F4A_7C15u64;
+    let cfg = snap.persisted.config;
+    h = mix_u64(h, page as u64);
+    h = mix_u64(h, u64::from(snap.vin_mv / 100));
+    #[expect(clippy::cast_possible_truncation, reason = "clamped 0..=200 W")]
+    let cap_w = snap.budget.p_cap_w.clamp(0.0, 200.0) as u16;
+    h = mix_u64(h, u64::from(cap_w));
+    h = mix_u64(h, u64::from(cfg.heat_target_deci_c.cast_unsigned()));
+    h = mix_u64(h, cfg.temp_unit as u64);
+    h = mix_u64(h, cfg.temp_step as u64);
+    h = mix_u64(h, cfg.bt_mode as u64);
+    h = mix_u64(h, u64::from(snap.duty_permille / 10));
+    h = mix_u64(h, u64::from(snap.heat_elapsed_s));
+    h = mix_u64(h, u64::from(snap.repair_remaining_s));
+    h = mix_u64(h, snap.repair_phase as u64);
+    if let Screen::RepairReady { preset, focus } = snap.screen {
+        let p = snap.persisted.repair_presets[preset.index()];
+        h = mix_u64(h, preset as u64);
+        h = mix_u64(h, focus as u64);
+        h = mix_u64(h, u64::from(p.target_deci_c.cast_unsigned()));
+        h = mix_u64(h, u64::from(p.duration_s));
+    }
+    h
+}
+
+fn compute_body_sig(page: VisualPage, snap: &UiSnapshot<'_>) -> u64 {
+    let mut h = 0xD1B5_4A32_D192_ED03u64;
+    h = mix_u64(h, page as u64);
+    match snap.screen {
+        Screen::Settings {
+            selected,
+            scroll_top,
+            editing,
+        } => {
+            let cfg = snap.persisted.config;
+            h = mix_u64(h, u64::from(selected));
+            h = mix_u64(h, u64::from(scroll_top));
+            h = mix_u64(h, u64::from(editing));
+            h = mix_u64(h, cfg.temp_unit as u64);
+            h = mix_u64(h, cfg.temp_step as u64);
+            h = mix_u64(h, u64::from(cfg.max_heat_time_s));
+            h = mix_u64(h, u64::from(cfg.max_power_pd_w));
+            h = mix_u64(h, u64::from(cfg.max_power_dc_w));
+            h = mix_u64(h, u64::from(cfg.min_voltage_mv));
+            h = mix_u64(h, u64::from(cfg.temp_offset_deci_c.cast_unsigned()));
+            h = mix_u64(h, u64::from(cfg.brightness_pct));
+            h = mix_u64(h, cfg.buzzer_level as u64);
+            h = mix_u64(h, u64::from(cfg.sleep_min));
+            h = mix_u64(h, cfg.bt_mode as u64);
+        }
+        Screen::ReflowCustom { field_idx, editing } => {
+            let p = snap.persisted.custom_profile;
+            h = mix_u64(h, u64::from(field_idx));
+            h = mix_u64(h, u64::from(editing));
+            h = mix_u64(h, u64::from(p.liquidus_deci_c.cast_unsigned()));
+            h = mix_u64(h, u64::from(p.preheat_end_deci_c.cast_unsigned()));
+            h = mix_u64(h, u64::from(p.preheat_rate_deci_c_s));
+            h = mix_u64(h, u64::from(p.soak_end_deci_c.cast_unsigned()));
+            h = mix_u64(h, u64::from(p.soak_duration_s));
+            h = mix_u64(h, u64::from(p.reflow_rate_deci_c_s));
+            h = mix_u64(h, u64::from(p.peak_deci_c.cast_unsigned()));
+            h = mix_u64(h, u64::from(p.peak_dwell_s));
+            h = mix_u64(h, u64::from(p.tal_max_s));
+        }
+        Screen::ReflowSelect { selected } | Screen::ReflowReady { profile: selected } => {
+            h = mix_u64(h, selected as u64);
+            h = mix_u64(h, u64::from(snap.reflow_feasibility.feasible));
+            h = mix_u64(h, u64::from(snap.reflow_feasibility.sim_tal_s));
+            #[expect(clippy::cast_possible_truncation, reason = "clamped 0..=200 W")]
+            let cap_w = snap.budget.p_cap_w.clamp(0.0, 200.0) as u16;
+            h = mix_u64(h, u64::from(cap_w));
+        }
+        Screen::RepairGrid { selected } => {
+            h = mix_u64(h, selected as u64);
+        }
+        _ => {
+            h = mix_u64(h, u64::from(snap.plate_display_deci_c.cast_unsigned()));
+            h = mix_u64(h, u64::from(snap.vin_mv / 100));
+            h = mix_u64(h, u64::from(snap.fan_pct));
+            h = mix_u64(h, u64::from(snap.duty_permille / 10));
+            h = mix_u64(h, u64::from(snap.uptime_s));
+            h = mix_u64(h, u64::from(snap.safety.latched_faults.bits()));
+            h = mix_u64(h, u64::from(snap.reflow_plate_tal_s));
+        }
+    }
+    h
 }
 
 fn plate_temp_color(plate_raw_deci_c: i16, heating: bool) -> Rgb565 {
@@ -459,13 +713,16 @@ fn draw_side_card<D>(
     display: &mut D,
     page: VisualPage,
     snap: &UiSnapshot<'_>,
+    draw_frame: bool,
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    let rect = Rectangle::new(Point::new(190, 30), Size::new(124, 78));
-    display.fill_solid(&rect, CARD_BG)?;
-    draw_border_rect(display, rect, BORDER)?;
+    if draw_frame {
+        let rect = Rectangle::new(Point::new(190, 30), Size::new(124, 78));
+        display.fill_solid(&rect, CARD_BG)?;
+        draw_border_rect(display, rect, BORDER)?;
+    }
 
     let mut l1: String<20> = String::new();
     let mut l2: String<20> = String::new();
@@ -1547,9 +1804,19 @@ mod tests {
                     target.pixels_this_slice
                 );
             }
+            // Steady-state unchanged ticks must emit ZERO pixels (proves zero flicker!).
+            for idle_step in 0..4 {
+                let mut target = SliceBudgetTarget {
+                    pixels_this_slice: 0,
+                    oob: 0,
+                };
+                let _ = renderer.render_slice(&mut target, &snap).expect("idle");
+                assert_eq!(
+                    target.pixels_this_slice, 0,
+                    "expected zero redraw pixels when idle on {screen:?} phase {idle_step}"
+                );
+            }
         }
-
-        // Also verify FaultOverlay and Heat Curve view.
         let mut fault_snap = base_snap;
         fault_snap.safety.latched_faults = FaultFlags::THERMAL_RUNAWAY;
         for _ in 0..6 {
